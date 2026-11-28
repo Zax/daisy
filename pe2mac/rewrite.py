@@ -30,6 +30,26 @@ from capstone import x86_const as X
 SIZE_PTR = {1: 'byte', 2: 'word', 4: 'dword', 6: 'fword', 8: 'qword', 10: 'tbyte', 16: 'xmmword'}
 REG = None  # filled with the capstone instance's reg_name
 
+
+class Slim:
+    """What is kept of one decoded instruction. A full capstone instruction with its detail is about 4 KB, and a big
+    game has millions of them: a 27 MB program passed 10 GB within 41 s and froze a 32 GB Mac. The fields the
+    rewriter reads all the time are kept; anything else (operands, opcode, ...) decodes the bytes again when asked."""
+    __slots__ = ('address', 'size', 'mnemonic', 'op_str', 'bytes', 'prefix', 'imm_offset', 'disp_offset', '_cs')
+    _last = (None, None)
+
+    def __init__(self, insn, cs):
+        self.address, self.size, self.bytes = insn.address, insn.size, bytes(insn.bytes)
+        self.mnemonic, self.op_str = sys.intern(insn.mnemonic), insn.op_str
+        self.prefix, self.imm_offset, self.disp_offset = list(insn.prefix), insn.imm_offset, insn.disp_offset
+        self._cs = cs
+
+    def __getattr__(self, name):
+        key, full = Slim._last
+        if key is not self:
+            full = next(self._cs.disasm(self.bytes, self.address, 1)); Slim._last = (self, full)
+        return getattr(full, name)
+
 HIGH8 = {X.X86_REG_AH, X.X86_REG_BH, X.X86_REG_CH, X.X86_REG_DH}
 JCC = {'je', 'jne', 'ja', 'jae', 'jb', 'jbe', 'jg', 'jge', 'jl', 'jle', 'jo', 'jno', 'js', 'jns', 'jp', 'jnp'}
 # Instructions that do not exist in 64-bit mode or change the meaning of rcx/rsp upper halves. Reaching one is an
@@ -264,7 +284,7 @@ class Rewriter:
 
     def commit(self, new):
         for rva, insn in new.items():
-            self.insns[rva] = insn
+            self.insns[rva] = Slim(insn, self.cs)
             for k in range(1, insn.size):
                 self.covered[rva + k] = rva
 

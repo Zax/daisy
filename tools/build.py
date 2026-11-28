@@ -125,7 +125,19 @@ def main():
         jobs.append((path, prefix(name), mb, os.path.join(outdir, prefix(name))))
         regs.append((os.path.basename(path), prefix(name), size))
     if base > 0x1f000000: raise SystemExit('modules do not fit below 0x1f000000')
-    with ProcessPoolExecutor(max_workers=os.cpu_count() or 6) as ex:
+    # Each rewriter holds about 400 bytes of memory per byte of the module it rewrites (measured: a 16.6 MB program
+    # peaked at 6.5 GB). One worker per core on a big game used more memory than the Mac has and froze it, so the
+    # workers together are kept under half the Mac's memory, and the biggest module may run alone.
+    try: mem = int(subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.memsize'], capture_output=True, text=True).stdout)
+    except ValueError: mem = 8 << 30
+    sizes = sorted((os.path.getsize(j[0]) for j in jobs), reverse=True) or [0]
+    budget, used, workers = mem // 2, 0, 0
+    for sz in sizes:
+        if workers and used + 400 * sz > budget: break
+        used += 400 * sz; workers += 1
+    workers = max(1, min(workers, os.cpu_count() or 6))
+    print(f'rewriting with {workers} at a time (memory {mem >> 30} GB, largest module {sizes[0] >> 20} MB)')
+    with ProcessPoolExecutor(max_workers=workers) as ex:
         done = 0; tot = sum(os.path.getsize(j[0]) for j in jobs)
         for j, r in zip(jobs, ex.map(one, jobs)):
             print(r); done += os.path.getsize(j[0]); print('@P rewrite %.4f' % (done / tot), flush=True)
