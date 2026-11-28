@@ -27,16 +27,21 @@ def pe(f):
 # a game's own tools, shipped beside it (Valve's map compilers outweigh portal2.exe and were picked as the game)
 TOOLS = {'vbsp', 'vvis', 'vrad', 'hlmv', 'hammer', 'hammerplusplus', 'studiomdl', 'vtex', 'vpk', 'bspzip', 'captioncompiler',
          'shadercompile', 'height2normal', 'motionmapper', 'qc_eyes', 'dmxconvert', 'dmxedit', 'glview', 'demoinfo', 'vbspinfo',
-         'mksheet', 'normal2ssbump', 'splitskybox', 'vtf2tga', 'tgadiff', 'vice', 'unrealcef', 'crashreportclient', 'ue4prereqsetup_x64'}
+         'mksheet', 'normal2ssbump', 'splitskybox', 'vtf2tga', 'tgadiff', 'vice', 'unrealcef', 'crashreportclient', 'ue4prereqsetup_x64',
+         'addoninstaller', 'elementviewer', 'makescenesimage', 'hlfaceposer', 'srcds', 'srcds_console', 'vmpi_service', 'vmpi_transfer', 'captioncompiler'}
 def norm(s): return re.sub(r'[^a-z0-9]', '', s.lower())
 def exes(d):
     r = []; root = norm(os.path.basename(os.path.normpath(d)))
     for g in glob.glob(d + '/**/*.exe', recursive=True):
         n = os.path.basename(g).lower(); b = pe(g)
         if not b or any(k in n for k in SKIP) or n[:-4] in TOOLS: continue
+        # installers of Windows parts that Steam and other stores keep beside a game (.NET, Visual C++, DirectX)
+        if re.search(r'(^|/)(_commonredist|commonredist|redist|redistributables?|_redist|directx|dotnet|vcredist|prereq[a-z]*)(/|$)', os.path.relpath(os.path.dirname(g), d).lower().replace(os.sep, '/')) \
+                or re.match(r'(ndp\d|vc_?redist|dxsetup|dotnetfx|oalinst|physx|xnafx|dxwebsetup)', n): continue
         s = os.path.getsize(g); q = os.path.dirname(g); dat = glob.glob(glob.escape(g[:-4]) + '_Data')
         # the program named after the game's folder is the game, even when a tool beside it is bigger
-        r.append((s + (1 << 40 if dat or 'shipping' in n else 0) + (1 << 41 if root and norm(n[:-4]) == root else 0) + (b == 64) * (1 << 20), g, b))
+        src = os.path.isfile(os.path.join(os.path.dirname(g), 'bin', 'engine.dll'))   # a Source engine game: its launcher sits above bin\\engine.dll
+        r.append((s + (1 << 40 if dat or 'shipping' in n else 0) + (1 << 41 if root and norm(n[:-4]) == root else 0) + (1 << 42 if src else 0) + (b == 64) * (1 << 20), g, b))
     return sorted(r, reverse=True)
 def sections(f):
     try:

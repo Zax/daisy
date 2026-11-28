@@ -5,11 +5,8 @@ NATIVE(opengl32, glActiveStencilFaceEXT, 1) {  glActiveStencilFaceEXT((GLenum)a[
 NATIVE(opengl32, glActiveTexture, 1) {  glActiveTexture((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glActiveTextureARB, 1) {  glActiveTextureARB((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glAlphaFunc, 2) {  glAlphaFunc((GLenum)a[0], gl32_f(a + 1)); return 0; }
-NATIVE(opengl32, glAreProgramsResidentNV, 3) {  return (uint32_t)glAreProgramsResidentNV((GLsizei)a[0], (const GLuint *)P(a[1]), (GLboolean *)P(a[2])); }
 NATIVE(opengl32, glAreTexturesResident, 3) {  return (uint32_t)glAreTexturesResident((GLsizei)a[0], (const GLuint *)P(a[1]), (GLboolean *)P(a[2])); }
-NATIVE(opengl32, glAreTexturesResidentEXT, 3) {  return (uint32_t)glAreTexturesResidentEXT((GLsizei)a[0], (const GLuint *)P(a[1]), (GLboolean *)P(a[2])); }
 NATIVE(opengl32, glArrayElement, 1) {  glArrayElement((GLint)a[0]); return 0; }
-NATIVE(opengl32, glArrayElementEXT, 1) {  glArrayElementEXT((GLint)a[0]); return 0; }
 NATIVE(opengl32, glAttachObjectARB, 2) {  glAttachObjectARB((GLhandleARB)(uintptr_t)a[0], (GLhandleARB)(uintptr_t)a[1]); return 0; }
 NATIVE(opengl32, glAttachShader, 2) {  glAttachShader((GLuint)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBegin, 1) {  glBegin((GLenum)a[0]); return 0; }
@@ -35,13 +32,11 @@ NATIVE(opengl32, glBindFragDataLocationIndexed, 4) {  glBindFragDataLocationInde
 NATIVE(opengl32, glBindFramebuffer, 2) {  glc_BindFramebuffer((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindFramebufferEXT, 2) {  glc_BindFramebufferEXT((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindProgramARB, 2) {  glBindProgramARB((GLenum)a[0], (GLuint)a[1]); return 0; }
-NATIVE(opengl32, glBindProgramNV, 2) {  glBindProgramNV((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindProgramPipeline, 1) {  glBindProgramPipeline((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glBindRenderbuffer, 2) {  glBindRenderbuffer((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindRenderbufferEXT, 2) {  glBindRenderbufferEXT((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindSampler, 2) {  glBindSampler((GLuint)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindTexture, 2) {  glBindTexture((GLenum)a[0], (GLuint)a[1]); return 0; }
-NATIVE(opengl32, glBindTextureEXT, 2) {  glBindTextureEXT((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindTransformFeedback, 2) {  glBindTransformFeedback((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glBindVertexArray, 1) {  glBindVertexArray((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glBitmap, 7) {  glBitmap((GLsizei)a[0], (GLsizei)a[1], gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4), gl32_f(a + 5), (const GLubyte *)P(a[6])); return 0; }
@@ -125,16 +120,12 @@ NATIVE(opengl32, glColorMaskIndexedEXT, 5) {  glColorMaskIndexedEXT((GLuint)a[0]
 NATIVE(opengl32, glColorMaski, 5) {  glColorMaski((GLuint)a[0], (GLboolean)a[1], (GLboolean)a[2], (GLboolean)a[3], (GLboolean)a[4]); return 0; }
 NATIVE(opengl32, glColorMaterial, 2) {  glColorMaterial((GLenum)a[0], (GLenum)a[1]); return 0; }
 NATIVE(opengl32, glColorPointer, 4) {  glColorPointer((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
-NATIVE(opengl32, glColorPointerEXT, 5) {  glColorPointerEXT((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (const GLvoid *)P(a[4])); return 0; }
 NATIVE(opengl32, glColorSubTable, 6) {  glColorSubTable((GLenum)a[0], (GLsizei)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glColorSubTableEXT, 6) {  glColorSubTableEXT((GLenum)a[0], (GLsizei)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glColorTable, 6) {  glColorTable((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glColorTableEXT, 6) {  glColorTableEXT((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glColorTableParameterfv, 3) {  glColorTableParameterfv((GLenum)a[0], (GLenum)a[1], (const GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glColorTableParameterfvSGI, 3) {  glColorTableParameterfvSGI((GLenum)a[0], (GLenum)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glColorTableParameteriv, 3) {  glColorTableParameteriv((GLenum)a[0], (GLenum)a[1], (const GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glColorTableParameterivSGI, 3) {  glColorTableParameterivSGI((GLenum)a[0], (GLenum)a[1], (const GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glColorTableSGI, 6) {  glColorTableSGI((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glCombinerInputNV, 6) {  glCombinerInputNV((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLenum)a[3], (GLenum)a[4], (GLenum)a[5]); return 0; }
 NATIVE(opengl32, glCombinerOutputNV, 10) {  glCombinerOutputNV((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLenum)a[3], (GLenum)a[4], (GLenum)a[5], (GLenum)a[6], (GLboolean)a[7], (GLboolean)a[8], (GLboolean)a[9]); return 0; }
 NATIVE(opengl32, glCombinerParameterfNV, 2) {  glCombinerParameterfNV((GLenum)a[0], gl32_f(a + 1)); return 0; }
@@ -157,37 +148,22 @@ NATIVE(opengl32, glCompressedTexSubImage2DARB, 9) {  glCompressedTexSubImage2DAR
 NATIVE(opengl32, glCompressedTexSubImage3D, 11) {  glCompressedTexSubImage3D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLsizei)a[6], (GLsizei)a[7], (GLenum)a[8], (GLsizei)a[9], (const GLvoid *)P(a[10])); return 0; }
 NATIVE(opengl32, glCompressedTexSubImage3DARB, 11) {  glCompressedTexSubImage3DARB((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLsizei)a[6], (GLsizei)a[7], (GLenum)a[8], (GLsizei)a[9], (const GLvoid *)P(a[10])); return 0; }
 NATIVE(opengl32, glConvolutionFilter1D, 6) {  glConvolutionFilter1D((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
-NATIVE(opengl32, glConvolutionFilter1DEXT, 6) {  glConvolutionFilter1DEXT((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLenum)a[3], (GLenum)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glConvolutionFilter2D, 7) {  glConvolutionFilter2D((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], (const GLvoid *)P(a[6])); return 0; }
-NATIVE(opengl32, glConvolutionFilter2DEXT, 7) {  glConvolutionFilter2DEXT((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], (const GLvoid *)P(a[6])); return 0; }
 NATIVE(opengl32, glConvolutionParameterf, 3) {  glConvolutionParameterf((GLenum)a[0], (GLenum)a[1], gl32_f(a + 2)); return 0; }
-NATIVE(opengl32, glConvolutionParameterfEXT, 3) {  glConvolutionParameterfEXT((GLenum)a[0], (GLenum)a[1], gl32_f(a + 2)); return 0; }
 NATIVE(opengl32, glConvolutionParameterfv, 3) {  glConvolutionParameterfv((GLenum)a[0], (GLenum)a[1], (const GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glConvolutionParameterfvEXT, 3) {  glConvolutionParameterfvEXT((GLenum)a[0], (GLenum)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glConvolutionParameteri, 3) {  glConvolutionParameteri((GLenum)a[0], (GLenum)a[1], (GLint)a[2]); return 0; }
-NATIVE(opengl32, glConvolutionParameteriEXT, 3) {  glConvolutionParameteriEXT((GLenum)a[0], (GLenum)a[1], (GLint)a[2]); return 0; }
 NATIVE(opengl32, glConvolutionParameteriv, 3) {  glConvolutionParameteriv((GLenum)a[0], (GLenum)a[1], (const GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glConvolutionParameterivEXT, 3) {  glConvolutionParameterivEXT((GLenum)a[0], (GLenum)a[1], (const GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glCopyBufferSubData, 5) {  glCopyBufferSubData((GLenum)a[0], (GLenum)a[1], (GLintptr)(int32_t)a[2], (GLintptr)(int32_t)a[3], (GLsizeiptr)(int32_t)a[4]); return 0; }
 NATIVE(opengl32, glCopyColorSubTable, 5) {  glCopyColorSubTable((GLenum)a[0], (GLsizei)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4]); return 0; }
-NATIVE(opengl32, glCopyColorSubTableEXT, 5) {  glCopyColorSubTableEXT((GLenum)a[0], (GLsizei)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4]); return 0; }
 NATIVE(opengl32, glCopyColorTable, 5) {  glCopyColorTable((GLenum)a[0], (GLenum)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4]); return 0; }
-NATIVE(opengl32, glCopyColorTableSGI, 5) {  glCopyColorTableSGI((GLenum)a[0], (GLenum)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4]); return 0; }
 NATIVE(opengl32, glCopyConvolutionFilter1D, 5) {  glCopyConvolutionFilter1D((GLenum)a[0], (GLenum)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4]); return 0; }
-NATIVE(opengl32, glCopyConvolutionFilter1DEXT, 5) {  glCopyConvolutionFilter1DEXT((GLenum)a[0], (GLenum)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4]); return 0; }
 NATIVE(opengl32, glCopyConvolutionFilter2D, 6) {  glCopyConvolutionFilter2D((GLenum)a[0], (GLenum)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4], (GLsizei)a[5]); return 0; }
-NATIVE(opengl32, glCopyConvolutionFilter2DEXT, 6) {  glCopyConvolutionFilter2DEXT((GLenum)a[0], (GLenum)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4], (GLsizei)a[5]); return 0; }
 NATIVE(opengl32, glCopyPixels, 5) {  glCopyPixels((GLint)a[0], (GLint)a[1], (GLsizei)a[2], (GLsizei)a[3], (GLenum)a[4]); return 0; }
 NATIVE(opengl32, glCopyTexImage1D, 7) {  glCopyTexImage1D((GLenum)a[0], (GLint)a[1], (GLenum)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLint)a[6]); return 0; }
-NATIVE(opengl32, glCopyTexImage1DEXT, 7) {  glCopyTexImage1DEXT((GLenum)a[0], (GLint)a[1], (GLenum)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLint)a[6]); return 0; }
 NATIVE(opengl32, glCopyTexImage2D, 8) {  glCopyTexImage2D((GLenum)a[0], (GLint)a[1], (GLenum)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLsizei)a[6], (GLint)a[7]); return 0; }
-NATIVE(opengl32, glCopyTexImage2DEXT, 8) {  glCopyTexImage2DEXT((GLenum)a[0], (GLint)a[1], (GLenum)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLsizei)a[6], (GLint)a[7]); return 0; }
 NATIVE(opengl32, glCopyTexSubImage1D, 6) {  glCopyTexSubImage1D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5]); return 0; }
-NATIVE(opengl32, glCopyTexSubImage1DEXT, 6) {  glCopyTexSubImage1DEXT((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5]); return 0; }
 NATIVE(opengl32, glCopyTexSubImage2D, 8) {  glCopyTexSubImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLint)a[5], (GLsizei)a[6], (GLsizei)a[7]); return 0; }
-NATIVE(opengl32, glCopyTexSubImage2DEXT, 8) {  glCopyTexSubImage2DEXT((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLint)a[5], (GLsizei)a[6], (GLsizei)a[7]); return 0; }
 NATIVE(opengl32, glCopyTexSubImage3D, 9) {  glCopyTexSubImage3D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLint)a[5], (GLint)a[6], (GLsizei)a[7], (GLsizei)a[8]); return 0; }
-NATIVE(opengl32, glCopyTexSubImage3DEXT, 9) {  glCopyTexSubImage3DEXT((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLint)a[5], (GLint)a[6], (GLsizei)a[7], (GLsizei)a[8]); return 0; }
 NATIVE(opengl32, glCreateProgram, 0) {  return (uint32_t)glCreateProgram(); }
 NATIVE(opengl32, glCreateProgramObjectARB, 0) {  return (uint32_t)(uintptr_t)glCreateProgramObjectARB(); }
 NATIVE(opengl32, glCreateShader, 1) {  return (uint32_t)glCreateShader((GLenum)a[0]); }
@@ -203,7 +179,6 @@ NATIVE(opengl32, glDeleteObjectARB, 1) {  glDeleteObjectARB((GLhandleARB)(uintpt
 NATIVE(opengl32, glDeleteProgram, 1) {  glDeleteProgram((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glDeleteProgramPipelines, 2) {  glDeleteProgramPipelines((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDeleteProgramsARB, 2) {  glDeleteProgramsARB((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
-NATIVE(opengl32, glDeleteProgramsNV, 2) {  glDeleteProgramsNV((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDeleteQueries, 2) {  glDeleteQueries((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDeleteQueriesARB, 2) {  glDeleteQueriesARB((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDeleteRenderbuffers, 2) {  glDeleteRenderbuffers((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
@@ -212,7 +187,6 @@ NATIVE(opengl32, glDeleteSamplers, 2) {  glDeleteSamplers((GLsizei)a[0], (const 
 NATIVE(opengl32, glDeleteShader, 1) {  glDeleteShader((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glDeleteSync, 1) {  glDeleteSync(gl32_sync_get(a[0])); gl32_sync_drop(a[0]); return 0; }
 NATIVE(opengl32, glDeleteTextures, 2) {  glDeleteTextures((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
-NATIVE(opengl32, glDeleteTexturesEXT, 2) {  glDeleteTexturesEXT((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDeleteTransformFeedbacks, 2) {  glDeleteTransformFeedbacks((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDeleteVertexArrays, 2) {  glDeleteVertexArrays((GLsizei)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glDepthBoundsEXT, 4) {  glDepthBoundsEXT(gl32_d(a + 0), gl32_d(a + 2)); return 0; }
@@ -231,7 +205,6 @@ NATIVE(opengl32, glDisableVertexAttribArray, 1) {  glDisableVertexAttribArray((G
 NATIVE(opengl32, glDisableVertexAttribArrayARB, 1) {  glDisableVertexAttribArrayARB((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glDisablei, 2) {  glDisablei((GLenum)a[0], (GLuint)a[1]); return 0; }
 NATIVE(opengl32, glDrawArrays, 3) {  glDrawArrays((GLenum)a[0], (GLint)a[1], (GLsizei)a[2]); return 0; }
-NATIVE(opengl32, glDrawArraysEXT, 3) {  glDrawArraysEXT((GLenum)a[0], (GLint)a[1], (GLsizei)a[2]); return 0; }
 NATIVE(opengl32, glDrawArraysIndirect, 2) {  glDrawArraysIndirect((GLenum)a[0], (const GLvoid *)P(a[1])); return 0; }
 NATIVE(opengl32, glDrawArraysInstanced, 4) {  glDrawArraysInstanced((GLenum)a[0], (GLint)a[1], (GLsizei)a[2], (GLsizei)a[3]); return 0; }
 NATIVE(opengl32, glDrawArraysInstancedARB, 4) {  glDrawArraysInstancedARB((GLenum)a[0], (GLint)a[1], (GLsizei)a[2], (GLsizei)a[3]); return 0; }
@@ -252,7 +225,6 @@ NATIVE(opengl32, glDrawTransformFeedback, 2) {  glDrawTransformFeedback((GLenum)
 NATIVE(opengl32, glDrawTransformFeedbackStream, 3) {  glDrawTransformFeedbackStream((GLenum)a[0], (GLuint)a[1], (GLuint)a[2]); return 0; }
 NATIVE(opengl32, glEdgeFlag, 1) {  glEdgeFlag((GLboolean)a[0]); return 0; }
 NATIVE(opengl32, glEdgeFlagPointer, 2) {  glEdgeFlagPointer((GLsizei)a[0], (const GLvoid *)P(a[1])); return 0; }
-NATIVE(opengl32, glEdgeFlagPointerEXT, 3) {  glEdgeFlagPointerEXT((GLsizei)a[0], (GLsizei)a[1], (const GLvoid *)P(a[2])); return 0; }
 NATIVE(opengl32, glEdgeFlagv, 1) {  glEdgeFlagv((const GLboolean *)P(a[0])); return 0; }
 NATIVE(opengl32, glEnable, 1) {  glEnable((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glEnableClientState, 1) {  glEnableClientState((GLenum)a[0]); return 0; }
@@ -281,14 +253,12 @@ NATIVE(opengl32, glEvalMesh1, 3) {  glEvalMesh1((GLenum)a[0], (GLint)a[1], (GLin
 NATIVE(opengl32, glEvalMesh2, 5) {  glEvalMesh2((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4]); return 0; }
 NATIVE(opengl32, glEvalPoint1, 1) {  glEvalPoint1((GLint)a[0]); return 0; }
 NATIVE(opengl32, glEvalPoint2, 2) {  glEvalPoint2((GLint)a[0], (GLint)a[1]); return 0; }
-NATIVE(opengl32, glExecuteProgramNV, 3) {  glExecuteProgramNV((GLenum)a[0], (GLuint)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glFeedbackBuffer, 3) {  glFeedbackBuffer((GLsizei)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glFenceSync, 2) {  return gl32_sync_put(glFenceSync((GLenum)a[0], (GLbitfield)a[1])); }
 NATIVE(opengl32, glFinalCombinerInputNV, 4) {  glFinalCombinerInputNV((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLenum)a[3]); return 0; }
 NATIVE(opengl32, glFinish, 0) {  glc_Finish(); return 0; }
 NATIVE(opengl32, glFlush, 0) {  glc_Flush(); return 0; }
 NATIVE(opengl32, glFlushMappedBufferRange, 3) {  glFlushMappedBufferRange((GLenum)a[0], (GLintptr)(int32_t)a[1], (GLsizeiptr)(int32_t)a[2]); return 0; }
-NATIVE(opengl32, glFlushVertexArrayRangeNV, 0) {  glFlushVertexArrayRangeNV(); return 0; }
 NATIVE(opengl32, glFogCoordPointer, 3) {  glFogCoordPointer((GLenum)a[0], (GLsizei)a[1], (const GLvoid *)P(a[2])); return 0; }
 NATIVE(opengl32, glFogCoordPointerEXT, 3) {  glFogCoordPointerEXT((GLenum)a[0], (GLsizei)a[1], (const GLvoid *)P(a[2])); return 0; }
 NATIVE(opengl32, glFogCoordd, 2) {  glFogCoordd(gl32_d(a + 0)); return 0; }
@@ -325,14 +295,12 @@ NATIVE(opengl32, glGenFramebuffersEXT, 2) {  glGenFramebuffersEXT((GLsizei)a[0],
 NATIVE(opengl32, glGenLists, 1) {  return (uint32_t)glGenLists((GLsizei)a[0]); }
 NATIVE(opengl32, glGenProgramPipelines, 2) {  glGenProgramPipelines((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenProgramsARB, 2) {  glGenProgramsARB((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
-NATIVE(opengl32, glGenProgramsNV, 2) {  glGenProgramsNV((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenQueries, 2) {  glGenQueries((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenQueriesARB, 2) {  glGenQueriesARB((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenRenderbuffers, 2) {  glGenRenderbuffers((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenRenderbuffersEXT, 2) {  glGenRenderbuffersEXT((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenSamplers, 2) {  glGenSamplers((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenTextures, 2) {  glGenTextures((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
-NATIVE(opengl32, glGenTexturesEXT, 2) {  glGenTexturesEXT((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenTransformFeedbacks, 2) {  glGenTransformFeedbacks((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenVertexArrays, 2) {  glGenVertexArrays((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGenerateMipmap, 1) {  glGenerateMipmap((GLenum)a[0]); return 0; }
@@ -367,11 +335,8 @@ NATIVE(opengl32, glGetColorTable, 4) {  glGetColorTable((GLenum)a[0], (GLenum)a[
 NATIVE(opengl32, glGetColorTableEXT, 4) {  glGetColorTableEXT((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetColorTableParameterfv, 3) {  glGetColorTableParameterfv((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetColorTableParameterfvEXT, 3) {  glGetColorTableParameterfvEXT((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetColorTableParameterfvSGI, 3) {  glGetColorTableParameterfvSGI((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetColorTableParameteriv, 3) {  glGetColorTableParameteriv((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetColorTableParameterivEXT, 3) {  glGetColorTableParameterivEXT((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetColorTableParameterivSGI, 3) {  glGetColorTableParameterivSGI((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetColorTableSGI, 4) {  glGetColorTableSGI((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetCombinerInputParameterfvNV, 5) {  glGetCombinerInputParameterfvNV((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLenum)a[3], (GLfloat *)P(a[4])); return 0; }
 NATIVE(opengl32, glGetCombinerInputParameterivNV, 5) {  glGetCombinerInputParameterivNV((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLenum)a[3], (GLint *)P(a[4])); return 0; }
 NATIVE(opengl32, glGetCombinerOutputParameterfvNV, 4) {  glGetCombinerOutputParameterfvNV((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLfloat *)P(a[3])); return 0; }
@@ -380,11 +345,8 @@ NATIVE(opengl32, glGetCombinerStageParameterfvNV, 3) {  glGetCombinerStageParame
 NATIVE(opengl32, glGetCompressedTexImage, 3) {  glGetCompressedTexImage((GLenum)a[0], (GLint)a[1], (GLvoid *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetCompressedTexImageARB, 3) {  glGetCompressedTexImageARB((GLenum)a[0], (GLint)a[1], (GLvoid *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetConvolutionFilter, 4) {  glGetConvolutionFilter((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLvoid *)P(a[3])); return 0; }
-NATIVE(opengl32, glGetConvolutionFilterEXT, 4) {  glGetConvolutionFilterEXT((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetConvolutionParameterfv, 3) {  glGetConvolutionParameterfv((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetConvolutionParameterfvEXT, 3) {  glGetConvolutionParameterfvEXT((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetConvolutionParameteriv, 3) {  glGetConvolutionParameteriv((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetConvolutionParameterivEXT, 3) {  glGetConvolutionParameterivEXT((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetDoublei_v, 3) {  glGetDoublei_v((GLenum)a[0], (GLuint)a[1], (GLdouble *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetDoublev, 2) {  glGetDoublev((GLenum)a[0], (GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glGetError, 0) {  return (uint32_t)glGetError(); }
@@ -399,11 +361,8 @@ NATIVE(opengl32, glGetFramebufferAttachmentParameteriv, 4) {  glGetFramebufferAt
 NATIVE(opengl32, glGetFramebufferAttachmentParameterivEXT, 4) {  glGetFramebufferAttachmentParameterivEXT((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLint *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetHandleARB, 1) {  return (uint32_t)(uintptr_t)glGetHandleARB((GLenum)a[0]); }
 NATIVE(opengl32, glGetHistogram, 5) {  glGetHistogram((GLenum)a[0], (GLboolean)a[1], (GLenum)a[2], (GLenum)a[3], (GLvoid *)P(a[4])); return 0; }
-NATIVE(opengl32, glGetHistogramEXT, 5) {  glGetHistogramEXT((GLenum)a[0], (GLboolean)a[1], (GLenum)a[2], (GLenum)a[3], (GLvoid *)P(a[4])); return 0; }
 NATIVE(opengl32, glGetHistogramParameterfv, 3) {  glGetHistogramParameterfv((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetHistogramParameterfvEXT, 3) {  glGetHistogramParameterfvEXT((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetHistogramParameteriv, 3) {  glGetHistogramParameteriv((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetHistogramParameterivEXT, 3) {  glGetHistogramParameterivEXT((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetInfoLogARB, 4) {  glGetInfoLogARB((GLhandleARB)(uintptr_t)a[0], (GLsizei)a[1], (GLsizei *)P(a[2]), (GLcharARB *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetInteger64i_v, 3) {  glGetInteger64i_v((GLenum)a[0], (GLuint)a[1], (GLint64 *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetInteger64v, 2) {  glGetInteger64v((GLenum)a[0], (GLint64 *)P(a[1])); return 0; }
@@ -418,11 +377,8 @@ NATIVE(opengl32, glGetMapiv, 3) {  glGetMapiv((GLenum)a[0], (GLenum)a[1], (GLint
 NATIVE(opengl32, glGetMaterialfv, 3) {  glGetMaterialfv((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetMaterialiv, 3) {  glGetMaterialiv((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetMinmax, 5) {  glGetMinmax((GLenum)a[0], (GLboolean)a[1], (GLenum)a[2], (GLenum)a[3], (GLvoid *)P(a[4])); return 0; }
-NATIVE(opengl32, glGetMinmaxEXT, 5) {  glGetMinmaxEXT((GLenum)a[0], (GLboolean)a[1], (GLenum)a[2], (GLenum)a[3], (GLvoid *)P(a[4])); return 0; }
 NATIVE(opengl32, glGetMinmaxParameterfv, 3) {  glGetMinmaxParameterfv((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetMinmaxParameterfvEXT, 3) {  glGetMinmaxParameterfvEXT((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetMinmaxParameteriv, 3) {  glGetMinmaxParameteriv((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetMinmaxParameterivEXT, 3) {  glGetMinmaxParameterivEXT((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetMultisamplefv, 3) {  glGetMultisamplefv((GLenum)a[0], (GLuint)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetObjectLabelEXT, 5) {  glGetObjectLabelEXT((GLenum)a[0], (GLuint)a[1], (GLsizei)a[2], (GLsizei *)P(a[3]), (GLchar *)P(a[4])); return 0; }
 NATIVE(opengl32, glGetObjectParameterfvARB, 3) {  glGetObjectParameterfvARB((GLhandleARB)(uintptr_t)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
@@ -431,7 +387,6 @@ NATIVE(opengl32, glGetPixelMapfv, 2) {  glGetPixelMapfv((GLenum)a[0], (GLfloat *
 NATIVE(opengl32, glGetPixelMapuiv, 2) {  glGetPixelMapuiv((GLenum)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glGetPixelMapusv, 2) {  glGetPixelMapusv((GLenum)a[0], (GLushort *)P(a[1])); return 0; }
 NATIVE(opengl32, glGetPointerv, 2) { void *o1 = 0; glGetPointerv((GLenum)a[0], (void *)&o1); if (a[1]) *(uint32_t *)P(a[1]) = (uint32_t)(uintptr_t)o1; return 0; }
-NATIVE(opengl32, glGetPointervEXT, 2) { void *o1 = 0; glGetPointervEXT((GLenum)a[0], (void *)&o1); if (a[1]) *(uint32_t *)P(a[1]) = (uint32_t)(uintptr_t)o1; return 0; }
 NATIVE(opengl32, glGetPolygonStipple, 1) {  glGetPolygonStipple((GLubyte *)P(a[0])); return 0; }
 NATIVE(opengl32, glGetProgramBinary, 5) {  glGetProgramBinary((GLuint)a[0], (GLsizei)a[1], (GLsizei *)P(a[2]), (GLenum *)P(a[3]), (GLvoid *)P(a[4])); return 0; }
 NATIVE(opengl32, glGetProgramEnvParameterdvARB, 3) {  glGetProgramEnvParameterdvARB((GLenum)a[0], (GLuint)a[1], (GLdouble *)P(a[2])); return 0; }
@@ -439,16 +394,12 @@ NATIVE(opengl32, glGetProgramEnvParameterfvARB, 3) {  glGetProgramEnvParameterfv
 NATIVE(opengl32, glGetProgramInfoLog, 4) {  glGetProgramInfoLog((GLuint)a[0], (GLsizei)a[1], (GLsizei *)P(a[2]), (GLchar *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetProgramLocalParameterdvARB, 3) {  glGetProgramLocalParameterdvARB((GLenum)a[0], (GLuint)a[1], (GLdouble *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetProgramLocalParameterfvARB, 3) {  glGetProgramLocalParameterfvARB((GLenum)a[0], (GLuint)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetProgramParameterdvNV, 4) {  glGetProgramParameterdvNV((GLenum)a[0], (GLuint)a[1], (GLenum)a[2], (GLdouble *)P(a[3])); return 0; }
-NATIVE(opengl32, glGetProgramParameterfvNV, 4) {  glGetProgramParameterfvNV((GLenum)a[0], (GLuint)a[1], (GLenum)a[2], (GLfloat *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetProgramPipelineInfoLog, 4) {  glGetProgramPipelineInfoLog((GLuint)a[0], (GLsizei)a[1], (GLsizei *)P(a[2]), (GLchar *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetProgramPipelineiv, 3) {  glGetProgramPipelineiv((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetProgramStageiv, 4) {  glGetProgramStageiv((GLuint)a[0], (GLenum)a[1], (GLenum)a[2], (GLint *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetProgramStringARB, 3) {  glGetProgramStringARB((GLenum)a[0], (GLenum)a[1], (GLvoid *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetProgramStringNV, 3) {  glGetProgramStringNV((GLuint)a[0], (GLenum)a[1], (GLubyte *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetProgramiv, 3) {  glGetProgramiv((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetProgramivARB, 3) {  glGetProgramivARB((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetProgramivNV, 3) {  glGetProgramivNV((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetQueryIndexediv, 4) {  glGetQueryIndexediv((GLenum)a[0], (GLuint)a[1], (GLenum)a[2], (GLint *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetQueryObjecti64v, 3) {  glGetQueryObjecti64v((GLuint)a[0], (GLenum)a[1], (GLint64 *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetQueryObjecti64vEXT, 3) {  glGetQueryObjecti64vEXT((GLuint)a[0], (GLenum)a[1], (GLint64EXT *)P(a[2])); return 0; }
@@ -467,7 +418,6 @@ NATIVE(opengl32, glGetSamplerParameterIuiv, 3) {  glGetSamplerParameterIuiv((GLu
 NATIVE(opengl32, glGetSamplerParameterfv, 3) {  glGetSamplerParameterfv((GLuint)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetSamplerParameteriv, 3) {  glGetSamplerParameteriv((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetSeparableFilter, 6) {  glGetSeparableFilter((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLvoid *)P(a[3]), (GLvoid *)P(a[4]), (GLvoid *)P(a[5])); return 0; }
-NATIVE(opengl32, glGetSeparableFilterEXT, 6) {  glGetSeparableFilterEXT((GLenum)a[0], (GLenum)a[1], (GLenum)a[2], (GLvoid *)P(a[3]), (GLvoid *)P(a[4]), (GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glGetShaderInfoLog, 4) {  glGetShaderInfoLog((GLuint)a[0], (GLsizei)a[1], (GLsizei *)P(a[2]), (GLchar *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetShaderPrecisionFormat, 4) {  glGetShaderPrecisionFormat((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2]), (GLint *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetShaderSource, 4) {  glGetShaderSource((GLuint)a[0], (GLsizei)a[1], (GLsizei *)P(a[2]), (GLchar *)P(a[3])); return 0; }
@@ -492,7 +442,6 @@ NATIVE(opengl32, glGetTexParameterIuiv, 3) {  glGetTexParameterIuiv((GLenum)a[0]
 NATIVE(opengl32, glGetTexParameterIuivEXT, 3) {  glGetTexParameterIuivEXT((GLenum)a[0], (GLenum)a[1], (GLuint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetTexParameterfv, 3) {  glGetTexParameterfv((GLenum)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetTexParameteriv, 3) {  glGetTexParameteriv((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetTrackMatrixivNV, 4) {  glGetTrackMatrixivNV((GLenum)a[0], (GLuint)a[1], (GLenum)a[2], (GLint *)P(a[3])); return 0; }
 NATIVE(opengl32, glGetTransformFeedbackVarying, 7) {  glGetTransformFeedbackVarying((GLuint)a[0], (GLuint)a[1], (GLsizei)a[2], (GLsizei *)P(a[3]), (GLsizei *)P(a[4]), (GLenum *)P(a[5]), (GLchar *)P(a[6])); return 0; }
 NATIVE(opengl32, glGetTransformFeedbackVaryingEXT, 7) {  glGetTransformFeedbackVaryingEXT((GLuint)a[0], (GLuint)a[1], (GLsizei)a[2], (GLsizei *)P(a[3]), (GLsizei *)P(a[4]), (GLenum *)P(a[5]), (GLchar *)P(a[6])); return 0; }
 NATIVE(opengl32, glGetUniformBlockIndex, 2) {  return (uint32_t)glGetUniformBlockIndex((GLuint)a[0], (const GLchar *)P(a[1])); }
@@ -516,22 +465,16 @@ NATIVE(opengl32, glGetVertexAttribIuivEXT, 3) {  glGetVertexAttribIuivEXT((GLuin
 NATIVE(opengl32, glGetVertexAttribLdv, 3) {  glGetVertexAttribLdv((GLuint)a[0], (GLenum)a[1], (GLdouble *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetVertexAttribPointerv, 3) { void *o2 = 0; glGetVertexAttribPointerv((GLuint)a[0], (GLenum)a[1], (void *)&o2); if (a[2]) *(uint32_t *)P(a[2]) = (uint32_t)(uintptr_t)o2; return 0; }
 NATIVE(opengl32, glGetVertexAttribPointervARB, 3) { void *o2 = 0; glGetVertexAttribPointervARB((GLuint)a[0], (GLenum)a[1], (void *)&o2); if (a[2]) *(uint32_t *)P(a[2]) = (uint32_t)(uintptr_t)o2; return 0; }
-NATIVE(opengl32, glGetVertexAttribPointervNV, 3) { void *o2 = 0; glGetVertexAttribPointervNV((GLuint)a[0], (GLenum)a[1], (void *)&o2); if (a[2]) *(uint32_t *)P(a[2]) = (uint32_t)(uintptr_t)o2; return 0; }
 NATIVE(opengl32, glGetVertexAttribdv, 3) {  glGetVertexAttribdv((GLuint)a[0], (GLenum)a[1], (GLdouble *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetVertexAttribdvARB, 3) {  glGetVertexAttribdvARB((GLuint)a[0], (GLenum)a[1], (GLdouble *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetVertexAttribdvNV, 3) {  glGetVertexAttribdvNV((GLuint)a[0], (GLenum)a[1], (GLdouble *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetVertexAttribfv, 3) {  glGetVertexAttribfv((GLuint)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetVertexAttribfvARB, 3) {  glGetVertexAttribfvARB((GLuint)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetVertexAttribfvNV, 3) {  glGetVertexAttribfvNV((GLuint)a[0], (GLenum)a[1], (GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetVertexAttribiv, 3) {  glGetVertexAttribiv((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glGetVertexAttribivARB, 3) {  glGetVertexAttribivARB((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
-NATIVE(opengl32, glGetVertexAttribivNV, 3) {  glGetVertexAttribivNV((GLuint)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glHint, 2) {  glHint((GLenum)a[0], (GLenum)a[1]); return 0; }
 NATIVE(opengl32, glHistogram, 4) {  glHistogram((GLenum)a[0], (GLsizei)a[1], (GLenum)a[2], (GLboolean)a[3]); return 0; }
-NATIVE(opengl32, glHistogramEXT, 4) {  glHistogramEXT((GLenum)a[0], (GLsizei)a[1], (GLenum)a[2], (GLboolean)a[3]); return 0; }
 NATIVE(opengl32, glIndexMask, 1) {  glIndexMask((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glIndexPointer, 3) {  glIndexPointer((GLenum)a[0], (GLsizei)a[1], (const GLvoid *)P(a[2])); return 0; }
-NATIVE(opengl32, glIndexPointerEXT, 4) {  glIndexPointerEXT((GLenum)a[0], (GLsizei)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glIndexd, 2) {  glIndexd(gl32_d(a + 0)); return 0; }
 NATIVE(opengl32, glIndexdv, 1) {  glIndexdv((const GLdouble *)P(a[0])); return 0; }
 NATIVE(opengl32, glIndexf, 1) {  glIndexf(gl32_f(a + 0)); return 0; }
@@ -555,7 +498,6 @@ NATIVE(opengl32, glIsFramebufferEXT, 1) {  return (uint32_t)glIsFramebufferEXT((
 NATIVE(opengl32, glIsList, 1) {  return (uint32_t)glIsList((GLuint)a[0]); }
 NATIVE(opengl32, glIsProgram, 1) {  return (uint32_t)glIsProgram((GLuint)a[0]); }
 NATIVE(opengl32, glIsProgramARB, 1) {  return (uint32_t)glIsProgramARB((GLuint)a[0]); }
-NATIVE(opengl32, glIsProgramNV, 1) {  return (uint32_t)glIsProgramNV((GLuint)a[0]); }
 NATIVE(opengl32, glIsProgramPipeline, 1) {  return (uint32_t)glIsProgramPipeline((GLuint)a[0]); }
 NATIVE(opengl32, glIsQuery, 1) {  return (uint32_t)glIsQuery((GLuint)a[0]); }
 NATIVE(opengl32, glIsQueryARB, 1) {  return (uint32_t)glIsQueryARB((GLuint)a[0]); }
@@ -565,7 +507,6 @@ NATIVE(opengl32, glIsSampler, 1) {  return (uint32_t)glIsSampler((GLuint)a[0]); 
 NATIVE(opengl32, glIsShader, 1) {  return (uint32_t)glIsShader((GLuint)a[0]); }
 NATIVE(opengl32, glIsSync, 1) {  return (uint32_t)glIsSync(gl32_sync_get(a[0])); }
 NATIVE(opengl32, glIsTexture, 1) {  return (uint32_t)glIsTexture((GLuint)a[0]); }
-NATIVE(opengl32, glIsTextureEXT, 1) {  return (uint32_t)glIsTextureEXT((GLuint)a[0]); }
 NATIVE(opengl32, glIsTransformFeedback, 1) {  return (uint32_t)glIsTransformFeedback((GLuint)a[0]); }
 NATIVE(opengl32, glIsVertexArray, 1) {  return (uint32_t)glIsVertexArray((GLuint)a[0]); }
 NATIVE(opengl32, glLabelObjectEXT, 4) {  glLabelObjectEXT((GLenum)a[0], (GLuint)a[1], (GLsizei)a[2], (const GLchar *)P(a[3])); return 0; }
@@ -586,7 +527,6 @@ NATIVE(opengl32, glLoadIdentity, 0) {  glLoadIdentity(); return 0; }
 NATIVE(opengl32, glLoadMatrixd, 1) {  glLoadMatrixd((const GLdouble *)P(a[0])); return 0; }
 NATIVE(opengl32, glLoadMatrixf, 1) {  glLoadMatrixf((const GLfloat *)P(a[0])); return 0; }
 NATIVE(opengl32, glLoadName, 1) {  glLoadName((GLuint)a[0]); return 0; }
-NATIVE(opengl32, glLoadProgramNV, 4) {  glLoadProgramNV((GLenum)a[0], (GLuint)a[1], (GLsizei)a[2], (const GLubyte *)P(a[3])); return 0; }
 NATIVE(opengl32, glLoadTransposeMatrixd, 1) {  glLoadTransposeMatrixd((const GLdouble *)P(a[0])); return 0; }
 NATIVE(opengl32, glLoadTransposeMatrixdARB, 1) {  glLoadTransposeMatrixdARB((const GLdouble *)P(a[0])); return 0; }
 NATIVE(opengl32, glLoadTransposeMatrixf, 1) {  glLoadTransposeMatrixf((const GLfloat *)P(a[0])); return 0; }
@@ -611,7 +551,6 @@ NATIVE(opengl32, glMaterialiv, 3) {  glMaterialiv((GLenum)a[0], (GLenum)a[1], (c
 NATIVE(opengl32, glMatrixMode, 1) {  glMatrixMode((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glMinSampleShading, 1) {  glMinSampleShading(gl32_f(a + 0)); return 0; }
 NATIVE(opengl32, glMinmax, 3) {  glMinmax((GLenum)a[0], (GLenum)a[1], (GLboolean)a[2]); return 0; }
-NATIVE(opengl32, glMinmaxEXT, 3) {  glMinmaxEXT((GLenum)a[0], (GLenum)a[1], (GLboolean)a[2]); return 0; }
 NATIVE(opengl32, glMultMatrixd, 1) {  glMultMatrixd((const GLdouble *)P(a[0])); return 0; }
 NATIVE(opengl32, glMultMatrixf, 1) {  glMultMatrixf((const GLfloat *)P(a[0])); return 0; }
 NATIVE(opengl32, glMultTransposeMatrixd, 1) {  glMultTransposeMatrixd((const GLdouble *)P(a[0])); return 0; }
@@ -699,7 +638,6 @@ NATIVE(opengl32, glNormal3iv, 1) {  glNormal3iv((const GLint *)P(a[0])); return 
 NATIVE(opengl32, glNormal3s, 3) {  glNormal3s((GLshort)a[0], (GLshort)a[1], (GLshort)a[2]); return 0; }
 NATIVE(opengl32, glNormal3sv, 1) {  glNormal3sv((const GLshort *)P(a[0])); return 0; }
 NATIVE(opengl32, glNormalPointer, 3) {  glNormalPointer((GLenum)a[0], (GLsizei)a[1], (const GLvoid *)P(a[2])); return 0; }
-NATIVE(opengl32, glNormalPointerEXT, 4) {  glNormalPointerEXT((GLenum)a[0], (GLsizei)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glOrtho, 12) {  glOrtho(gl32_d(a + 0), gl32_d(a + 2), gl32_d(a + 4), gl32_d(a + 6), gl32_d(a + 8), gl32_d(a + 10)); return 0; }
 NATIVE(opengl32, glPNTrianglesfATI, 2) {  glPNTrianglesfATI((GLenum)a[0], gl32_f(a + 1)); return 0; }
 NATIVE(opengl32, glPNTrianglesfATIX, 2) {  glPNTrianglesfATIX((GLenum)a[0], gl32_f(a + 1)); return 0; }
@@ -728,7 +666,6 @@ NATIVE(opengl32, glPointParameterivNV, 2) {  glPointParameterivNV((GLenum)a[0], 
 NATIVE(opengl32, glPointSize, 1) {  glPointSize(gl32_f(a + 0)); return 0; }
 NATIVE(opengl32, glPolygonMode, 2) {  glPolygonMode((GLenum)a[0], (GLenum)a[1]); return 0; }
 NATIVE(opengl32, glPolygonOffset, 2) {  glPolygonOffset(gl32_f(a + 0), gl32_f(a + 1)); return 0; }
-NATIVE(opengl32, glPolygonOffsetEXT, 2) {  glPolygonOffsetEXT(gl32_f(a + 0), gl32_f(a + 1)); return 0; }
 NATIVE(opengl32, glPolygonStipple, 1) {  glPolygonStipple((const GLubyte *)P(a[0])); return 0; }
 NATIVE(opengl32, glPopAttrib, 0) {  glPopAttrib(); return 0; }
 NATIVE(opengl32, glPopClientAttrib, 0) {  glPopClientAttrib(); return 0; }
@@ -737,7 +674,6 @@ NATIVE(opengl32, glPopMatrix, 0) {  glPopMatrix(); return 0; }
 NATIVE(opengl32, glPopName, 0) {  glPopName(); return 0; }
 NATIVE(opengl32, glPrimitiveRestartIndex, 1) {  glPrimitiveRestartIndex((GLuint)a[0]); return 0; }
 NATIVE(opengl32, glPrioritizeTextures, 3) {  glPrioritizeTextures((GLsizei)a[0], (const GLuint *)P(a[1]), (const GLclampf *)P(a[2])); return 0; }
-NATIVE(opengl32, glPrioritizeTexturesEXT, 3) {  glPrioritizeTexturesEXT((GLsizei)a[0], (const GLuint *)P(a[1]), (const GLclampf *)P(a[2])); return 0; }
 NATIVE(opengl32, glProgramBinary, 4) {  glProgramBinary((GLuint)a[0], (GLenum)a[1], (const GLvoid *)P(a[2]), (GLsizei)a[3]); return 0; }
 NATIVE(opengl32, glProgramEnvParameter4dARB, 10) {  glProgramEnvParameter4dARB((GLenum)a[0], (GLuint)a[1], gl32_d(a + 2), gl32_d(a + 4), gl32_d(a + 6), gl32_d(a + 8)); return 0; }
 NATIVE(opengl32, glProgramEnvParameter4dvARB, 3) {  glProgramEnvParameter4dvARB((GLenum)a[0], (GLuint)a[1], (const GLdouble *)P(a[2])); return 0; }
@@ -749,14 +685,8 @@ NATIVE(opengl32, glProgramLocalParameter4dvARB, 3) {  glProgramLocalParameter4dv
 NATIVE(opengl32, glProgramLocalParameter4fARB, 6) {  glProgramLocalParameter4fARB((GLenum)a[0], (GLuint)a[1], gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4), gl32_f(a + 5)); return 0; }
 NATIVE(opengl32, glProgramLocalParameter4fvARB, 3) {  glProgramLocalParameter4fvARB((GLenum)a[0], (GLuint)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glProgramLocalParameters4fvEXT, 4) {  glProgramLocalParameters4fvEXT((GLenum)a[0], (GLuint)a[1], (GLsizei)a[2], (const GLfloat *)P(a[3])); return 0; }
-NATIVE(opengl32, glProgramParameter4dNV, 10) {  glProgramParameter4dNV((GLenum)a[0], (GLuint)a[1], gl32_d(a + 2), gl32_d(a + 4), gl32_d(a + 6), gl32_d(a + 8)); return 0; }
-NATIVE(opengl32, glProgramParameter4dvNV, 3) {  glProgramParameter4dvNV((GLenum)a[0], (GLuint)a[1], (const GLdouble *)P(a[2])); return 0; }
-NATIVE(opengl32, glProgramParameter4fNV, 6) {  glProgramParameter4fNV((GLenum)a[0], (GLuint)a[1], gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4), gl32_f(a + 5)); return 0; }
-NATIVE(opengl32, glProgramParameter4fvNV, 3) {  glProgramParameter4fvNV((GLenum)a[0], (GLuint)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glProgramParameteri, 3) {  glProgramParameteri((GLuint)a[0], (GLenum)a[1], (GLint)a[2]); return 0; }
 NATIVE(opengl32, glProgramParameteriEXT, 3) {  glProgramParameteriEXT((GLuint)a[0], (GLenum)a[1], (GLint)a[2]); return 0; }
-NATIVE(opengl32, glProgramParameters4dvNV, 4) {  glProgramParameters4dvNV((GLenum)a[0], (GLuint)a[1], (GLuint)a[2], (const GLdouble *)P(a[3])); return 0; }
-NATIVE(opengl32, glProgramParameters4fvNV, 4) {  glProgramParameters4fvNV((GLenum)a[0], (GLuint)a[1], (GLuint)a[2], (const GLfloat *)P(a[3])); return 0; }
 NATIVE(opengl32, glProgramStringARB, 4) {  glProgramStringARB((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glProgramUniform1d, 4) {  glProgramUniform1d((GLuint)a[0], (GLint)a[1], gl32_d(a + 2)); return 0; }
 NATIVE(opengl32, glProgramUniform1dv, 4) {  glProgramUniform1dv((GLuint)a[0], (GLint)a[1], (GLsizei)a[2], (const GLdouble *)P(a[3])); return 0; }
@@ -856,11 +786,8 @@ NATIVE(opengl32, glRenderbufferStorage, 4) {  glRenderbufferStorage((GLenum)a[0]
 NATIVE(opengl32, glRenderbufferStorageEXT, 4) {  glRenderbufferStorageEXT((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3]); return 0; }
 NATIVE(opengl32, glRenderbufferStorageMultisample, 5) {  glRenderbufferStorageMultisample((GLenum)a[0], (GLsizei)a[1], (GLenum)a[2], (GLsizei)a[3], (GLsizei)a[4]); return 0; }
 NATIVE(opengl32, glRenderbufferStorageMultisampleEXT, 5) {  glRenderbufferStorageMultisampleEXT((GLenum)a[0], (GLsizei)a[1], (GLenum)a[2], (GLsizei)a[3], (GLsizei)a[4]); return 0; }
-NATIVE(opengl32, glRequestResidentProgramsNV, 2) {  glRequestResidentProgramsNV((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glResetHistogram, 1) {  glResetHistogram((GLenum)a[0]); return 0; }
-NATIVE(opengl32, glResetHistogramEXT, 1) {  glResetHistogramEXT((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glResetMinmax, 1) {  glResetMinmax((GLenum)a[0]); return 0; }
-NATIVE(opengl32, glResetMinmaxEXT, 1) {  glResetMinmaxEXT((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glResumeTransformFeedback, 0) {  glResumeTransformFeedback(); return 0; }
 NATIVE(opengl32, glRotated, 8) {  glRotated(gl32_d(a + 0), gl32_d(a + 2), gl32_d(a + 4), gl32_d(a + 6)); return 0; }
 NATIVE(opengl32, glRotatef, 4) {  glRotatef(gl32_f(a + 0), gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3)); return 0; }
@@ -915,7 +842,6 @@ NATIVE(opengl32, glSecondaryColorPointer, 4) {  glSecondaryColorPointer((GLint)a
 NATIVE(opengl32, glSecondaryColorPointerEXT, 4) {  glSecondaryColorPointerEXT((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
 NATIVE(opengl32, glSelectBuffer, 2) {  glSelectBuffer((GLsizei)a[0], (GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glSeparableFilter2D, 8) {  glSeparableFilter2D((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], (const GLvoid *)P(a[6]), (const GLvoid *)P(a[7])); return 0; }
-NATIVE(opengl32, glSeparableFilter2DEXT, 8) {  glSeparableFilter2DEXT((GLenum)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], (const GLvoid *)P(a[6]), (const GLvoid *)P(a[7])); return 0; }
 NATIVE(opengl32, glShadeModel, 1) {  glShadeModel((GLenum)a[0]); return 0; }
 NATIVE(opengl32, glShaderBinary, 5) {  glShaderBinary((GLsizei)a[0], (const GLuint *)P(a[1]), (GLenum)a[2], (const GLvoid *)P(a[3]), (GLsizei)a[4]); return 0; }
 NATIVE(opengl32, glShaderSource, 4) { int c2 = (int)a[1] > 0 ? (int)a[1] : 0; void *v2[c2 ? c2 : 1]; for (int k = 0; k < c2; k++) v2[k] = a[2] ? P(((uint32_t *)P(a[2]))[k]) : 0; glShaderSource((GLuint)a[0], (GLsizei)a[1], (const GLchar* const *)(a[2] ? (void *)v2 : 0), (const GLint *)P(a[3])); return 0; }
@@ -962,7 +888,6 @@ NATIVE(opengl32, glTexCoord4iv, 1) {  glTexCoord4iv((const GLint *)P(a[0])); ret
 NATIVE(opengl32, glTexCoord4s, 4) {  glTexCoord4s((GLshort)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3]); return 0; }
 NATIVE(opengl32, glTexCoord4sv, 1) {  glTexCoord4sv((const GLshort *)P(a[0])); return 0; }
 NATIVE(opengl32, glTexCoordPointer, 4) {  glTexCoordPointer((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
-NATIVE(opengl32, glTexCoordPointerEXT, 5) {  glTexCoordPointerEXT((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (const GLvoid *)P(a[4])); return 0; }
 NATIVE(opengl32, glTexEnvf, 3) {  glTexEnvf((GLenum)a[0], (GLenum)a[1], gl32_f(a + 2)); return 0; }
 NATIVE(opengl32, glTexEnvfv, 3) {  glTexEnvfv((GLenum)a[0], (GLenum)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glTexEnvi, 3) {  glTexEnvi((GLenum)a[0], (GLenum)a[1], (GLint)a[2]); return 0; }
@@ -977,7 +902,6 @@ NATIVE(opengl32, glTexImage1D, 8) {  glTexImage1D((GLenum)a[0], (GLint)a[1], (GL
 NATIVE(opengl32, glTexImage2D, 9) {  glTexImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLint)a[5], (GLenum)a[6], (GLenum)a[7], (const GLvoid *)P(a[8])); return 0; }
 NATIVE(opengl32, glTexImage2DMultisample, 6) {  glTexImage2DMultisample((GLenum)a[0], (GLsizei)a[1], (GLint)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLboolean)a[5]); return 0; }
 NATIVE(opengl32, glTexImage3D, 10) {  glTexImage3D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLint)a[6], (GLenum)a[7], (GLenum)a[8], (const GLvoid *)P(a[9])); return 0; }
-NATIVE(opengl32, glTexImage3DEXT, 10) {  glTexImage3DEXT((GLenum)a[0], (GLint)a[1], (GLenum)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLint)a[6], (GLenum)a[7], (GLenum)a[8], (const GLvoid *)P(a[9])); return 0; }
 NATIVE(opengl32, glTexImage3DMultisample, 7) {  glTexImage3DMultisample((GLenum)a[0], (GLsizei)a[1], (GLint)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLboolean)a[6]); return 0; }
 NATIVE(opengl32, glTexParameterIiv, 3) {  glTexParameterIiv((GLenum)a[0], (GLenum)a[1], (const GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glTexParameterIivEXT, 3) {  glTexParameterIivEXT((GLenum)a[0], (GLenum)a[1], (GLint *)P(a[2])); return 0; }
@@ -988,13 +912,9 @@ NATIVE(opengl32, glTexParameterfv, 3) {  glTexParameterfv((GLenum)a[0], (GLenum)
 NATIVE(opengl32, glTexParameteri, 3) {  glTexParameteri((GLenum)a[0], (GLenum)a[1], (GLint)a[2]); return 0; }
 NATIVE(opengl32, glTexParameteriv, 3) {  glTexParameteriv((GLenum)a[0], (GLenum)a[1], (const GLint *)P(a[2])); return 0; }
 NATIVE(opengl32, glTexSubImage1D, 7) {  glTexSubImage1D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], (const GLvoid *)P(a[6])); return 0; }
-NATIVE(opengl32, glTexSubImage1DEXT, 7) {  glTexSubImage1DEXT((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], (const GLvoid *)P(a[6])); return 0; }
 NATIVE(opengl32, glTexSubImage2D, 9) {  glTexSubImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLenum)a[6], (GLenum)a[7], (const GLvoid *)P(a[8])); return 0; }
-NATIVE(opengl32, glTexSubImage2DEXT, 9) {  glTexSubImage2DEXT((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLenum)a[6], (GLenum)a[7], (const GLvoid *)P(a[8])); return 0; }
 NATIVE(opengl32, glTexSubImage3D, 11) {  glTexSubImage3D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLsizei)a[6], (GLsizei)a[7], (GLenum)a[8], (GLenum)a[9], (const GLvoid *)P(a[10])); return 0; }
-NATIVE(opengl32, glTexSubImage3DEXT, 11) {  glTexSubImage3DEXT((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLint)a[4], (GLsizei)a[5], (GLsizei)a[6], (GLsizei)a[7], (GLenum)a[8], (GLenum)a[9], (const GLvoid *)P(a[10])); return 0; }
 NATIVE(opengl32, glTextureBarrierNV, 0) {  glTextureBarrierNV(); return 0; }
-NATIVE(opengl32, glTrackMatrixNV, 4) {  glTrackMatrixNV((GLenum)a[0], (GLuint)a[1], (GLenum)a[2], (GLenum)a[3]); return 0; }
 NATIVE(opengl32, glTransformFeedbackVaryings, 4) { int c2 = (int)a[1] > 0 ? (int)a[1] : 0; void *v2[c2 ? c2 : 1]; for (int k = 0; k < c2; k++) v2[k] = a[2] ? P(((uint32_t *)P(a[2]))[k]) : 0; glTransformFeedbackVaryings((GLuint)a[0], (GLsizei)a[1], (const GLchar* const *)(a[2] ? (void *)v2 : 0), (GLenum)a[3]); return 0; }
 NATIVE(opengl32, glTransformFeedbackVaryingsEXT, 4) { int c2 = (int)a[1] > 0 ? (int)a[1] : 0; void *v2[c2 ? c2 : 1]; for (int k = 0; k < c2; k++) v2[k] = a[2] ? P(((uint32_t *)P(a[2]))[k]) : 0; glTransformFeedbackVaryingsEXT((GLuint)a[0], (GLsizei)a[1], (const GLchar* const *)(a[2] ? (void *)v2 : 0), (GLenum)a[3]); return 0; }
 NATIVE(opengl32, glTranslated, 6) {  glTranslated(gl32_d(a + 0), gl32_d(a + 2), gl32_d(a + 4)); return 0; }
@@ -1112,61 +1032,42 @@ NATIVE(opengl32, glVertex4i, 4) {  glVertex4i((GLint)a[0], (GLint)a[1], (GLint)a
 NATIVE(opengl32, glVertex4iv, 1) {  glVertex4iv((const GLint *)P(a[0])); return 0; }
 NATIVE(opengl32, glVertex4s, 4) {  glVertex4s((GLshort)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3]); return 0; }
 NATIVE(opengl32, glVertex4sv, 1) {  glVertex4sv((const GLshort *)P(a[0])); return 0; }
-NATIVE(opengl32, glVertexArrayRangeNV, 2) {  glVertexArrayRangeNV((GLsizei)a[0], (const GLvoid *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib1d, 3) {  glVertexAttrib1d((GLuint)a[0], gl32_d(a + 1)); return 0; }
 NATIVE(opengl32, glVertexAttrib1dARB, 3) {  glVertexAttrib1dARB((GLuint)a[0], gl32_d(a + 1)); return 0; }
-NATIVE(opengl32, glVertexAttrib1dNV, 3) {  glVertexAttrib1dNV((GLuint)a[0], gl32_d(a + 1)); return 0; }
 NATIVE(opengl32, glVertexAttrib1dv, 2) {  glVertexAttrib1dv((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib1dvARB, 2) {  glVertexAttrib1dvARB((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib1dvNV, 2) {  glVertexAttrib1dvNV((GLuint)a[0], (GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib1f, 2) {  glVertexAttrib1f((GLuint)a[0], gl32_f(a + 1)); return 0; }
 NATIVE(opengl32, glVertexAttrib1fARB, 2) {  glVertexAttrib1fARB((GLuint)a[0], gl32_f(a + 1)); return 0; }
-NATIVE(opengl32, glVertexAttrib1fNV, 2) {  glVertexAttrib1fNV((GLuint)a[0], gl32_f(a + 1)); return 0; }
 NATIVE(opengl32, glVertexAttrib1fv, 2) {  glVertexAttrib1fv((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib1fvARB, 2) {  glVertexAttrib1fvARB((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib1fvNV, 2) {  glVertexAttrib1fvNV((GLuint)a[0], (GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib1s, 2) {  glVertexAttrib1s((GLuint)a[0], (GLshort)a[1]); return 0; }
 NATIVE(opengl32, glVertexAttrib1sARB, 2) {  glVertexAttrib1sARB((GLuint)a[0], (GLshort)a[1]); return 0; }
-NATIVE(opengl32, glVertexAttrib1sNV, 2) {  glVertexAttrib1sNV((GLuint)a[0], (GLshort)a[1]); return 0; }
 NATIVE(opengl32, glVertexAttrib1sv, 2) {  glVertexAttrib1sv((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib1svARB, 2) {  glVertexAttrib1svARB((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib1svNV, 2) {  glVertexAttrib1svNV((GLuint)a[0], (GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib2d, 5) {  glVertexAttrib2d((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3)); return 0; }
 NATIVE(opengl32, glVertexAttrib2dARB, 5) {  glVertexAttrib2dARB((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3)); return 0; }
-NATIVE(opengl32, glVertexAttrib2dNV, 5) {  glVertexAttrib2dNV((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3)); return 0; }
 NATIVE(opengl32, glVertexAttrib2dv, 2) {  glVertexAttrib2dv((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib2dvARB, 2) {  glVertexAttrib2dvARB((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib2dvNV, 2) {  glVertexAttrib2dvNV((GLuint)a[0], (GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib2f, 3) {  glVertexAttrib2f((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2)); return 0; }
 NATIVE(opengl32, glVertexAttrib2fARB, 3) {  glVertexAttrib2fARB((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2)); return 0; }
-NATIVE(opengl32, glVertexAttrib2fNV, 3) {  glVertexAttrib2fNV((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2)); return 0; }
 NATIVE(opengl32, glVertexAttrib2fv, 2) {  glVertexAttrib2fv((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib2fvARB, 2) {  glVertexAttrib2fvARB((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib2fvNV, 2) {  glVertexAttrib2fvNV((GLuint)a[0], (GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib2s, 3) {  glVertexAttrib2s((GLuint)a[0], (GLshort)a[1], (GLshort)a[2]); return 0; }
 NATIVE(opengl32, glVertexAttrib2sARB, 3) {  glVertexAttrib2sARB((GLuint)a[0], (GLshort)a[1], (GLshort)a[2]); return 0; }
-NATIVE(opengl32, glVertexAttrib2sNV, 3) {  glVertexAttrib2sNV((GLuint)a[0], (GLshort)a[1], (GLshort)a[2]); return 0; }
 NATIVE(opengl32, glVertexAttrib2sv, 2) {  glVertexAttrib2sv((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib2svARB, 2) {  glVertexAttrib2svARB((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib2svNV, 2) {  glVertexAttrib2svNV((GLuint)a[0], (GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib3d, 7) {  glVertexAttrib3d((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3), gl32_d(a + 5)); return 0; }
 NATIVE(opengl32, glVertexAttrib3dARB, 7) {  glVertexAttrib3dARB((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3), gl32_d(a + 5)); return 0; }
-NATIVE(opengl32, glVertexAttrib3dNV, 7) {  glVertexAttrib3dNV((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3), gl32_d(a + 5)); return 0; }
 NATIVE(opengl32, glVertexAttrib3dv, 2) {  glVertexAttrib3dv((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib3dvARB, 2) {  glVertexAttrib3dvARB((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib3dvNV, 2) {  glVertexAttrib3dvNV((GLuint)a[0], (GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib3f, 4) {  glVertexAttrib3f((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3)); return 0; }
 NATIVE(opengl32, glVertexAttrib3fARB, 4) {  glVertexAttrib3fARB((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3)); return 0; }
-NATIVE(opengl32, glVertexAttrib3fNV, 4) {  glVertexAttrib3fNV((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3)); return 0; }
 NATIVE(opengl32, glVertexAttrib3fv, 2) {  glVertexAttrib3fv((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib3fvARB, 2) {  glVertexAttrib3fvARB((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib3fvNV, 2) {  glVertexAttrib3fvNV((GLuint)a[0], (GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib3s, 4) {  glVertexAttrib3s((GLuint)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3]); return 0; }
 NATIVE(opengl32, glVertexAttrib3sARB, 4) {  glVertexAttrib3sARB((GLuint)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3]); return 0; }
-NATIVE(opengl32, glVertexAttrib3sNV, 4) {  glVertexAttrib3sNV((GLuint)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3]); return 0; }
 NATIVE(opengl32, glVertexAttrib3sv, 2) {  glVertexAttrib3sv((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib3svARB, 2) {  glVertexAttrib3svARB((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib3svNV, 2) {  glVertexAttrib3svNV((GLuint)a[0], (GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4Nbv, 2) {  glVertexAttrib4Nbv((GLuint)a[0], (const GLbyte *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4NbvARB, 2) {  glVertexAttrib4NbvARB((GLuint)a[0], (const GLbyte *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4Niv, 2) {  glVertexAttrib4Niv((GLuint)a[0], (const GLint *)P(a[1])); return 0; }
@@ -1185,28 +1086,20 @@ NATIVE(opengl32, glVertexAttrib4bv, 2) {  glVertexAttrib4bv((GLuint)a[0], (const
 NATIVE(opengl32, glVertexAttrib4bvARB, 2) {  glVertexAttrib4bvARB((GLuint)a[0], (const GLbyte *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4d, 9) {  glVertexAttrib4d((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3), gl32_d(a + 5), gl32_d(a + 7)); return 0; }
 NATIVE(opengl32, glVertexAttrib4dARB, 9) {  glVertexAttrib4dARB((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3), gl32_d(a + 5), gl32_d(a + 7)); return 0; }
-NATIVE(opengl32, glVertexAttrib4dNV, 9) {  glVertexAttrib4dNV((GLuint)a[0], gl32_d(a + 1), gl32_d(a + 3), gl32_d(a + 5), gl32_d(a + 7)); return 0; }
 NATIVE(opengl32, glVertexAttrib4dv, 2) {  glVertexAttrib4dv((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4dvARB, 2) {  glVertexAttrib4dvARB((GLuint)a[0], (const GLdouble *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib4dvNV, 2) {  glVertexAttrib4dvNV((GLuint)a[0], (GLdouble *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4f, 5) {  glVertexAttrib4f((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4)); return 0; }
 NATIVE(opengl32, glVertexAttrib4fARB, 5) {  glVertexAttrib4fARB((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4)); return 0; }
-NATIVE(opengl32, glVertexAttrib4fNV, 5) {  glVertexAttrib4fNV((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4)); return 0; }
 NATIVE(opengl32, glVertexAttrib4fv, 2) {  glVertexAttrib4fv((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4fvARB, 2) {  glVertexAttrib4fvARB((GLuint)a[0], (const GLfloat *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib4fvNV, 2) {  glVertexAttrib4fvNV((GLuint)a[0], (GLfloat *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4iv, 2) {  glVertexAttrib4iv((GLuint)a[0], (const GLint *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4ivARB, 2) {  glVertexAttrib4ivARB((GLuint)a[0], (const GLint *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4s, 5) {  glVertexAttrib4s((GLuint)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3], (GLshort)a[4]); return 0; }
 NATIVE(opengl32, glVertexAttrib4sARB, 5) {  glVertexAttrib4sARB((GLuint)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3], (GLshort)a[4]); return 0; }
-NATIVE(opengl32, glVertexAttrib4sNV, 5) {  glVertexAttrib4sNV((GLuint)a[0], (GLshort)a[1], (GLshort)a[2], (GLshort)a[3], (GLshort)a[4]); return 0; }
 NATIVE(opengl32, glVertexAttrib4sv, 2) {  glVertexAttrib4sv((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4svARB, 2) {  glVertexAttrib4svARB((GLuint)a[0], (const GLshort *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib4svNV, 2) {  glVertexAttrib4svNV((GLuint)a[0], (GLshort *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib4ubNV, 5) {  glVertexAttrib4ubNV((GLuint)a[0], (GLubyte)a[1], (GLubyte)a[2], (GLubyte)a[3], (GLubyte)a[4]); return 0; }
 NATIVE(opengl32, glVertexAttrib4ubv, 2) {  glVertexAttrib4ubv((GLuint)a[0], (const GLubyte *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4ubvARB, 2) {  glVertexAttrib4ubvARB((GLuint)a[0], (const GLubyte *)P(a[1])); return 0; }
-NATIVE(opengl32, glVertexAttrib4ubvNV, 2) {  glVertexAttrib4ubvNV((GLuint)a[0], (GLubyte *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4uiv, 2) {  glVertexAttrib4uiv((GLuint)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4uivARB, 2) {  glVertexAttrib4uivARB((GLuint)a[0], (const GLuint *)P(a[1])); return 0; }
 NATIVE(opengl32, glVertexAttrib4usv, 2) {  glVertexAttrib4usv((GLuint)a[0], (const GLushort *)P(a[1])); return 0; }
@@ -1274,23 +1167,8 @@ NATIVE(opengl32, glVertexAttribP4ui, 4) {  glVertexAttribP4ui((GLuint)a[0], (GLe
 NATIVE(opengl32, glVertexAttribP4uiv, 4) {  glVertexAttribP4uiv((GLuint)a[0], (GLenum)a[1], (GLboolean)a[2], (const GLuint *)P(a[3])); return 0; }
 NATIVE(opengl32, glVertexAttribPointer, 6) {  glVertexAttribPointer((GLuint)a[0], (GLint)a[1], (GLenum)a[2], (GLboolean)a[3], (GLsizei)a[4], (const GLvoid *)P(a[5])); return 0; }
 NATIVE(opengl32, glVertexAttribPointerARB, 6) {  glVertexAttribPointerARB((GLuint)a[0], (GLint)a[1], (GLenum)a[2], (GLboolean)a[3], (GLsizei)a[4], (const GLvoid *)P(a[5])); return 0; }
-NATIVE(opengl32, glVertexAttribPointerNV, 5) {  glVertexAttribPointerNV((GLuint)a[0], (GLint)a[1], (GLenum)a[2], (GLsizei)a[3], (const GLvoid *)P(a[4])); return 0; }
-NATIVE(opengl32, glVertexAttribs1dvNV, 3) {  glVertexAttribs1dvNV((GLuint)a[0], (GLsizei)a[1], (GLdouble *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs1fvNV, 3) {  glVertexAttribs1fvNV((GLuint)a[0], (GLsizei)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs1svNV, 3) {  glVertexAttribs1svNV((GLuint)a[0], (GLsizei)a[1], (GLshort *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs2dvNV, 3) {  glVertexAttribs2dvNV((GLuint)a[0], (GLsizei)a[1], (GLdouble *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs2fvNV, 3) {  glVertexAttribs2fvNV((GLuint)a[0], (GLsizei)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs2svNV, 3) {  glVertexAttribs2svNV((GLuint)a[0], (GLsizei)a[1], (GLshort *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs3dvNV, 3) {  glVertexAttribs3dvNV((GLuint)a[0], (GLsizei)a[1], (GLdouble *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs3fvNV, 3) {  glVertexAttribs3fvNV((GLuint)a[0], (GLsizei)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs3svNV, 3) {  glVertexAttribs3svNV((GLuint)a[0], (GLsizei)a[1], (GLshort *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs4dvNV, 3) {  glVertexAttribs4dvNV((GLuint)a[0], (GLsizei)a[1], (GLdouble *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs4fvNV, 3) {  glVertexAttribs4fvNV((GLuint)a[0], (GLsizei)a[1], (GLfloat *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs4svNV, 3) {  glVertexAttribs4svNV((GLuint)a[0], (GLsizei)a[1], (GLshort *)P(a[2])); return 0; }
-NATIVE(opengl32, glVertexAttribs4ubvNV, 3) {  glVertexAttribs4ubvNV((GLuint)a[0], (GLsizei)a[1], (GLubyte *)P(a[2])); return 0; }
 NATIVE(opengl32, glVertexBlendARB, 1) {  glVertexBlendARB((GLint)a[0]); return 0; }
 NATIVE(opengl32, glVertexPointer, 4) {  glVertexPointer((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (const GLvoid *)P(a[3])); return 0; }
-NATIVE(opengl32, glVertexPointerEXT, 5) {  glVertexPointerEXT((GLint)a[0], (GLenum)a[1], (GLsizei)a[2], (GLsizei)a[3], (const GLvoid *)P(a[4])); return 0; }
 NATIVE(opengl32, glViewport, 4) {  glViewport((GLint)a[0], (GLint)a[1], (GLsizei)a[2], (GLsizei)a[3]); return 0; }
 NATIVE(opengl32, glViewportArrayv, 3) {  glViewportArrayv((GLuint)a[0], (GLsizei)a[1], (const GLfloat *)P(a[2])); return 0; }
 NATIVE(opengl32, glViewportIndexedf, 5) {  glViewportIndexedf((GLuint)a[0], gl32_f(a + 1), gl32_f(a + 2), gl32_f(a + 3), gl32_f(a + 4)); return 0; }

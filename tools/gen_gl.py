@@ -35,6 +35,16 @@ for f in ('gl.h', 'glext.h', 'gl3.h'):
                 ps.append((ty, nm))
         funcs[name] = (ret, ps)
 
+# only what the framework exports: glext.h declares many functions (NV, EXT, ARB variants) that macOS does not
+# have, and wrapping one of those fails the link of every converted program
+import glob as _glob
+_exp = set()
+for _t in _glob.glob(os.path.join(os.path.dirname(os.path.abspath(H)), '**', '*.tbd'), recursive=True):
+    _exp |= set(re.findall(r"\b_(gl[A-Za-z0-9_]+)\b", open(_t, errors='replace').read()))
+if not _exp: sys.exit('gen_gl: no export list (.tbd) beside the headers; refusing to wrap functions the framework may not have')
+_drop = [n for n in funcs if n not in _exp]
+for n in _drop: del funcs[n]
+print(f'gen_gl: {len(_drop)} declared functions are not in the framework and are left out', file=sys.stderr)
 def decl(ty, nm): return f'{ty} {nm}' if not ty.endswith('*') else f'{ty}{nm}'
 names = sorted(funcs)
 with open(os.path.join(REPO, 'w64/gl_protos.h'), 'w') as o:

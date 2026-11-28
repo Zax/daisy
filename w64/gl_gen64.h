@@ -5,11 +5,8 @@ W64(opengl32, glActiveStencilFaceEXT, void, GLenum face) { glActiveStencilFaceEX
 W64(opengl32, glActiveTexture, void, GLenum texture) { glActiveTexture(texture); }
 W64(opengl32, glActiveTextureARB, void, GLenum texture) { glActiveTextureARB(texture); }
 W64(opengl32, glAlphaFunc, void, GLenum func, GLclampf ref) { glAlphaFunc(func, ref); }
-W64(opengl32, glAreProgramsResidentNV, GLboolean, GLsizei n, const GLuint *ids, GLboolean *residences) { return glAreProgramsResidentNV(n, ids, residences); }
 W64(opengl32, glAreTexturesResident, GLboolean, GLsizei n, const GLuint *textures, GLboolean *residences) { return glAreTexturesResident(n, textures, residences); }
-W64(opengl32, glAreTexturesResidentEXT, GLboolean, GLsizei p0, const GLuint *p1, GLboolean *p2) { return glAreTexturesResidentEXT(p0, p1, p2); }
 W64(opengl32, glArrayElement, void, GLint i) { glArrayElement(i); }
-W64(opengl32, glArrayElementEXT, void, GLint p0) { glArrayElementEXT(p0); }
 W64(opengl32, glAttachObjectARB, void, GLhandleARB containerObj, GLhandleARB obj) { glAttachObjectARB(containerObj, obj); }
 W64(opengl32, glAttachShader, void, GLuint program, GLuint shader) { glAttachShader(program, shader); }
 W64(opengl32, glBegin, void, GLenum mode) { glBegin(mode); }
@@ -35,13 +32,11 @@ W64(opengl32, glBindFragDataLocationIndexed, void, GLuint program, GLuint colorN
 W64(opengl32, glBindFramebuffer, void, GLenum target, GLuint framebuffer) { glc_BindFramebuffer(target, framebuffer); }
 W64(opengl32, glBindFramebufferEXT, void, GLenum target, GLuint framebuffer) { glc_BindFramebufferEXT(target, framebuffer); }
 W64(opengl32, glBindProgramARB, void, GLenum target, GLuint program) { glBindProgramARB(target, program); }
-W64(opengl32, glBindProgramNV, void, GLenum target, GLuint id) { glBindProgramNV(target, id); }
 W64(opengl32, glBindProgramPipeline, void, GLuint pipeline) { glBindProgramPipeline(pipeline); }
 W64(opengl32, glBindRenderbuffer, void, GLenum target, GLuint renderbuffer) { glBindRenderbuffer(target, renderbuffer); }
 W64(opengl32, glBindRenderbufferEXT, void, GLenum target, GLuint renderbuffer) { glBindRenderbufferEXT(target, renderbuffer); }
 W64(opengl32, glBindSampler, void, GLuint unit, GLuint sampler) { glBindSampler(unit, sampler); }
 W64(opengl32, glBindTexture, void, GLenum target, GLuint texture) { glBindTexture(target, texture); }
-W64(opengl32, glBindTextureEXT, void, GLenum p0, GLuint p1) { glBindTextureEXT(p0, p1); }
 W64(opengl32, glBindTransformFeedback, void, GLenum target, GLuint id) { glBindTransformFeedback(target, id); }
 W64(opengl32, glBindVertexArray, void, GLuint array) { glBindVertexArray(array); }
 W64(opengl32, glBitmap, void, GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLfloat xmove, GLfloat ymove, const GLubyte *bitmap) { glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap); }
@@ -125,16 +120,12 @@ W64(opengl32, glColorMaskIndexedEXT, void, GLuint index, GLboolean r, GLboolean 
 W64(opengl32, glColorMaski, void, GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a) { glColorMaski(index, r, g, b, a); }
 W64(opengl32, glColorMaterial, void, GLenum face, GLenum mode) { glColorMaterial(face, mode); }
 W64(opengl32, glColorPointer, void, GLint size, GLenum type, GLsizei stride, const GLvoid *pointer) { glColorPointer(size, type, stride, pointer); }
-W64(opengl32, glColorPointerEXT, void, GLint p0, GLenum p1, GLsizei p2, GLsizei p3, const GLvoid *p4) { glColorPointerEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glColorSubTable, void, GLenum target, GLsizei start, GLsizei count, GLenum format, GLenum type, const GLvoid *data) { glColorSubTable(target, start, count, format, type, data); }
 W64(opengl32, glColorSubTableEXT, void, GLenum p0, GLsizei p1, GLsizei p2, GLenum p3, GLenum p4, const GLvoid *p5) { glColorSubTableEXT(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glColorTable, void, GLenum target, GLenum internalformat, GLsizei width, GLenum format, GLenum type, const GLvoid *table) { glColorTable(target, internalformat, width, format, type, table); }
 W64(opengl32, glColorTableEXT, void, GLenum p0, GLenum p1, GLsizei p2, GLenum p3, GLenum p4, const GLvoid *p5) { glColorTableEXT(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glColorTableParameterfv, void, GLenum target, GLenum pname, const GLfloat *params) { glColorTableParameterfv(target, pname, params); }
-W64(opengl32, glColorTableParameterfvSGI, void, GLenum p0, GLenum p1, const GLfloat *p2) { glColorTableParameterfvSGI(p0, p1, p2); }
 W64(opengl32, glColorTableParameteriv, void, GLenum target, GLenum pname, const GLint *params) { glColorTableParameteriv(target, pname, params); }
-W64(opengl32, glColorTableParameterivSGI, void, GLenum p0, GLenum p1, const GLint *p2) { glColorTableParameterivSGI(p0, p1, p2); }
-W64(opengl32, glColorTableSGI, void, GLenum p0, GLenum p1, GLsizei p2, GLenum p3, GLenum p4, const GLvoid *p5) { glColorTableSGI(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glCombinerInputNV, void, GLenum p0, GLenum p1, GLenum p2, GLenum p3, GLenum p4, GLenum p5) { glCombinerInputNV(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glCombinerOutputNV, void, GLenum p0, GLenum p1, GLenum p2, GLenum p3, GLenum p4, GLenum p5, GLenum p6, GLboolean p7, GLboolean p8, GLboolean p9) { glCombinerOutputNV(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9); }
 W64(opengl32, glCombinerParameterfNV, void, GLenum p0, GLfloat p1) { glCombinerParameterfNV(p0, p1); }
@@ -157,37 +148,22 @@ W64(opengl32, glCompressedTexSubImage2DARB, void, GLenum target, GLint level, GL
 W64(opengl32, glCompressedTexSubImage3D, void, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const GLvoid *data) { glCompressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data); }
 W64(opengl32, glCompressedTexSubImage3DARB, void, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const GLvoid *data) { glCompressedTexSubImage3DARB(target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data); }
 W64(opengl32, glConvolutionFilter1D, void, GLenum target, GLenum internalformat, GLsizei width, GLenum format, GLenum type, const GLvoid *image) { glConvolutionFilter1D(target, internalformat, width, format, type, image); }
-W64(opengl32, glConvolutionFilter1DEXT, void, GLenum p0, GLenum p1, GLsizei p2, GLenum p3, GLenum p4, const GLvoid *p5) { glConvolutionFilter1DEXT(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glConvolutionFilter2D, void, GLenum target, GLenum internalformat, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *image) { glConvolutionFilter2D(target, internalformat, width, height, format, type, image); }
-W64(opengl32, glConvolutionFilter2DEXT, void, GLenum p0, GLenum p1, GLsizei p2, GLsizei p3, GLenum p4, GLenum p5, const GLvoid *p6) { glConvolutionFilter2DEXT(p0, p1, p2, p3, p4, p5, p6); }
 W64(opengl32, glConvolutionParameterf, void, GLenum target, GLenum pname, GLfloat params) { glConvolutionParameterf(target, pname, params); }
-W64(opengl32, glConvolutionParameterfEXT, void, GLenum p0, GLenum p1, GLfloat p2) { glConvolutionParameterfEXT(p0, p1, p2); }
 W64(opengl32, glConvolutionParameterfv, void, GLenum target, GLenum pname, const GLfloat *params) { glConvolutionParameterfv(target, pname, params); }
-W64(opengl32, glConvolutionParameterfvEXT, void, GLenum p0, GLenum p1, const GLfloat *p2) { glConvolutionParameterfvEXT(p0, p1, p2); }
 W64(opengl32, glConvolutionParameteri, void, GLenum target, GLenum pname, GLint params) { glConvolutionParameteri(target, pname, params); }
-W64(opengl32, glConvolutionParameteriEXT, void, GLenum p0, GLenum p1, GLint p2) { glConvolutionParameteriEXT(p0, p1, p2); }
 W64(opengl32, glConvolutionParameteriv, void, GLenum target, GLenum pname, const GLint *params) { glConvolutionParameteriv(target, pname, params); }
-W64(opengl32, glConvolutionParameterivEXT, void, GLenum p0, GLenum p1, const GLint *p2) { glConvolutionParameterivEXT(p0, p1, p2); }
 W64(opengl32, glCopyBufferSubData, void, GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) { glCopyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size); }
 W64(opengl32, glCopyColorSubTable, void, GLenum target, GLsizei start, GLint x, GLint y, GLsizei width) { glCopyColorSubTable(target, start, x, y, width); }
-W64(opengl32, glCopyColorSubTableEXT, void, GLenum p0, GLsizei p1, GLint p2, GLint p3, GLsizei p4) { glCopyColorSubTableEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glCopyColorTable, void, GLenum target, GLenum internalformat, GLint x, GLint y, GLsizei width) { glCopyColorTable(target, internalformat, x, y, width); }
-W64(opengl32, glCopyColorTableSGI, void, GLenum p0, GLenum p1, GLint p2, GLint p3, GLsizei p4) { glCopyColorTableSGI(p0, p1, p2, p3, p4); }
 W64(opengl32, glCopyConvolutionFilter1D, void, GLenum target, GLenum internalformat, GLint x, GLint y, GLsizei width) { glCopyConvolutionFilter1D(target, internalformat, x, y, width); }
-W64(opengl32, glCopyConvolutionFilter1DEXT, void, GLenum p0, GLenum p1, GLint p2, GLint p3, GLsizei p4) { glCopyConvolutionFilter1DEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glCopyConvolutionFilter2D, void, GLenum target, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height) { glCopyConvolutionFilter2D(target, internalformat, x, y, width, height); }
-W64(opengl32, glCopyConvolutionFilter2DEXT, void, GLenum p0, GLenum p1, GLint p2, GLint p3, GLsizei p4, GLsizei p5) { glCopyConvolutionFilter2DEXT(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glCopyPixels, void, GLint x, GLint y, GLsizei width, GLsizei height, GLenum type) { glCopyPixels(x, y, width, height, type); }
 W64(opengl32, glCopyTexImage1D, void, GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLint border) { glCopyTexImage1D(target, level, internalformat, x, y, width, border); }
-W64(opengl32, glCopyTexImage1DEXT, void, GLenum p0, GLint p1, GLenum p2, GLint p3, GLint p4, GLsizei p5, GLint p6) { glCopyTexImage1DEXT(p0, p1, p2, p3, p4, p5, p6); }
 W64(opengl32, glCopyTexImage2D, void, GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border) { glCopyTexImage2D(target, level, internalformat, x, y, width, height, border); }
-W64(opengl32, glCopyTexImage2DEXT, void, GLenum p0, GLint p1, GLenum p2, GLint p3, GLint p4, GLsizei p5, GLsizei p6, GLint p7) { glCopyTexImage2DEXT(p0, p1, p2, p3, p4, p5, p6, p7); }
 W64(opengl32, glCopyTexSubImage1D, void, GLenum target, GLint level, GLint xoffset, GLint x, GLint y, GLsizei width) { glCopyTexSubImage1D(target, level, xoffset, x, y, width); }
-W64(opengl32, glCopyTexSubImage1DEXT, void, GLenum p0, GLint p1, GLint p2, GLint p3, GLint p4, GLsizei p5) { glCopyTexSubImage1DEXT(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glCopyTexSubImage2D, void, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height) { glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
-W64(opengl32, glCopyTexSubImage2DEXT, void, GLenum p0, GLint p1, GLint p2, GLint p3, GLint p4, GLint p5, GLsizei p6, GLsizei p7) { glCopyTexSubImage2DEXT(p0, p1, p2, p3, p4, p5, p6, p7); }
 W64(opengl32, glCopyTexSubImage3D, void, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) { glCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height); }
-W64(opengl32, glCopyTexSubImage3DEXT, void, GLenum p0, GLint p1, GLint p2, GLint p3, GLint p4, GLint p5, GLint p6, GLsizei p7, GLsizei p8) { glCopyTexSubImage3DEXT(p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 W64(opengl32, glCreateProgram, GLuint) { return glCreateProgram(); }
 W64(opengl32, glCreateProgramObjectARB, GLhandleARB) { return glCreateProgramObjectARB(); }
 W64(opengl32, glCreateShader, GLuint, GLenum type) { return glCreateShader(type); }
@@ -203,7 +179,6 @@ W64(opengl32, glDeleteObjectARB, void, GLhandleARB obj) { glDeleteObjectARB(obj)
 W64(opengl32, glDeleteProgram, void, GLuint program) { glDeleteProgram(program); }
 W64(opengl32, glDeleteProgramPipelines, void, GLsizei n, const GLuint *pipelines) { glDeleteProgramPipelines(n, pipelines); }
 W64(opengl32, glDeleteProgramsARB, void, GLsizei n, const GLuint *programs) { glDeleteProgramsARB(n, programs); }
-W64(opengl32, glDeleteProgramsNV, void, GLsizei n, const GLuint *ids) { glDeleteProgramsNV(n, ids); }
 W64(opengl32, glDeleteQueries, void, GLsizei n, const GLuint *ids) { glDeleteQueries(n, ids); }
 W64(opengl32, glDeleteQueriesARB, void, GLsizei n, const GLuint *ids) { glDeleteQueriesARB(n, ids); }
 W64(opengl32, glDeleteRenderbuffers, void, GLsizei n, const GLuint *renderbuffers) { glDeleteRenderbuffers(n, renderbuffers); }
@@ -212,7 +187,6 @@ W64(opengl32, glDeleteSamplers, void, GLsizei count, const GLuint *samplers) { g
 W64(opengl32, glDeleteShader, void, GLuint shader) { glDeleteShader(shader); }
 W64(opengl32, glDeleteSync, void, GLsync sync) { glDeleteSync(sync); }
 W64(opengl32, glDeleteTextures, void, GLsizei n, const GLuint *textures) { glDeleteTextures(n, textures); }
-W64(opengl32, glDeleteTexturesEXT, void, GLsizei p0, const GLuint *p1) { glDeleteTexturesEXT(p0, p1); }
 W64(opengl32, glDeleteTransformFeedbacks, void, GLsizei n, const GLuint *ids) { glDeleteTransformFeedbacks(n, ids); }
 W64(opengl32, glDeleteVertexArrays, void, GLsizei n, const GLuint *arrays) { glDeleteVertexArrays(n, arrays); }
 W64(opengl32, glDepthBoundsEXT, void, GLclampd zmin, GLclampd zmax) { glDepthBoundsEXT(zmin, zmax); }
@@ -231,7 +205,6 @@ W64(opengl32, glDisableVertexAttribArray, void, GLuint index) { glDisableVertexA
 W64(opengl32, glDisableVertexAttribArrayARB, void, GLuint index) { glDisableVertexAttribArrayARB(index); }
 W64(opengl32, glDisablei, void, GLenum target, GLuint index) { glDisablei(target, index); }
 W64(opengl32, glDrawArrays, void, GLenum mode, GLint first, GLsizei count) { glDrawArrays(mode, first, count); }
-W64(opengl32, glDrawArraysEXT, void, GLenum p0, GLint p1, GLsizei p2) { glDrawArraysEXT(p0, p1, p2); }
 W64(opengl32, glDrawArraysIndirect, void, GLenum mode, const GLvoid *indirect) { glDrawArraysIndirect(mode, indirect); }
 W64(opengl32, glDrawArraysInstanced, void, GLenum mode, GLint first, GLsizei count, GLsizei instancecount) { glDrawArraysInstanced(mode, first, count, instancecount); }
 W64(opengl32, glDrawArraysInstancedARB, void, GLenum mode, GLint first, GLsizei count, GLsizei primcount) { glDrawArraysInstancedARB(mode, first, count, primcount); }
@@ -252,7 +225,6 @@ W64(opengl32, glDrawTransformFeedback, void, GLenum mode, GLuint id) { glDrawTra
 W64(opengl32, glDrawTransformFeedbackStream, void, GLenum mode, GLuint id, GLuint stream) { glDrawTransformFeedbackStream(mode, id, stream); }
 W64(opengl32, glEdgeFlag, void, GLboolean flag) { glEdgeFlag(flag); }
 W64(opengl32, glEdgeFlagPointer, void, GLsizei stride, const GLvoid *pointer) { glEdgeFlagPointer(stride, pointer); }
-W64(opengl32, glEdgeFlagPointerEXT, void, GLsizei p0, GLsizei p1, const GLvoid *p2) { glEdgeFlagPointerEXT(p0, p1, p2); }
 W64(opengl32, glEdgeFlagv, void, const GLboolean *flag) { glEdgeFlagv(flag); }
 W64(opengl32, glEnable, void, GLenum cap) { glEnable(cap); }
 W64(opengl32, glEnableClientState, void, GLenum array) { glEnableClientState(array); }
@@ -281,14 +253,12 @@ W64(opengl32, glEvalMesh1, void, GLenum mode, GLint i1, GLint i2) { glEvalMesh1(
 W64(opengl32, glEvalMesh2, void, GLenum mode, GLint i1, GLint i2, GLint j1, GLint j2) { glEvalMesh2(mode, i1, i2, j1, j2); }
 W64(opengl32, glEvalPoint1, void, GLint i) { glEvalPoint1(i); }
 W64(opengl32, glEvalPoint2, void, GLint i, GLint j) { glEvalPoint2(i, j); }
-W64(opengl32, glExecuteProgramNV, void, GLenum target, GLuint id, const GLfloat *params) { glExecuteProgramNV(target, id, params); }
 W64(opengl32, glFeedbackBuffer, void, GLsizei size, GLenum type, GLfloat *buffer) { glFeedbackBuffer(size, type, buffer); }
 W64(opengl32, glFenceSync, GLsync, GLenum condition, GLbitfield flags) { return glFenceSync(condition, flags); }
 W64(opengl32, glFinalCombinerInputNV, void, GLenum p0, GLenum p1, GLenum p2, GLenum p3) { glFinalCombinerInputNV(p0, p1, p2, p3); }
 W64(opengl32, glFinish, void) { glc_Finish(); }
 W64(opengl32, glFlush, void) { glc_Flush(); }
 W64(opengl32, glFlushMappedBufferRange, void, GLenum target, GLintptr offset, GLsizeiptr length) { glFlushMappedBufferRange(target, offset, length); }
-W64(opengl32, glFlushVertexArrayRangeNV, void) { glFlushVertexArrayRangeNV(); }
 W64(opengl32, glFogCoordPointer, void, GLenum type, GLsizei stride, const GLvoid *pointer) { glFogCoordPointer(type, stride, pointer); }
 W64(opengl32, glFogCoordPointerEXT, void, GLenum type, GLsizei stride, const GLvoid *pointer) { glFogCoordPointerEXT(type, stride, pointer); }
 W64(opengl32, glFogCoordd, void, GLdouble coord) { glFogCoordd(coord); }
@@ -325,14 +295,12 @@ W64(opengl32, glGenFramebuffersEXT, void, GLsizei n, GLuint *framebuffers) { glG
 W64(opengl32, glGenLists, GLuint, GLsizei range) { return glGenLists(range); }
 W64(opengl32, glGenProgramPipelines, void, GLsizei n, GLuint *pipelines) { glGenProgramPipelines(n, pipelines); }
 W64(opengl32, glGenProgramsARB, void, GLsizei n, GLuint *programs) { glGenProgramsARB(n, programs); }
-W64(opengl32, glGenProgramsNV, void, GLsizei n, GLuint *ids) { glGenProgramsNV(n, ids); }
 W64(opengl32, glGenQueries, void, GLsizei n, GLuint *ids) { glGenQueries(n, ids); }
 W64(opengl32, glGenQueriesARB, void, GLsizei n, GLuint *ids) { glGenQueriesARB(n, ids); }
 W64(opengl32, glGenRenderbuffers, void, GLsizei n, GLuint *renderbuffers) { glGenRenderbuffers(n, renderbuffers); }
 W64(opengl32, glGenRenderbuffersEXT, void, GLsizei n, GLuint *renderbuffers) { glGenRenderbuffersEXT(n, renderbuffers); }
 W64(opengl32, glGenSamplers, void, GLsizei count, GLuint *samplers) { glGenSamplers(count, samplers); }
 W64(opengl32, glGenTextures, void, GLsizei n, GLuint *textures) { glGenTextures(n, textures); }
-W64(opengl32, glGenTexturesEXT, void, GLsizei p0, GLuint *p1) { glGenTexturesEXT(p0, p1); }
 W64(opengl32, glGenTransformFeedbacks, void, GLsizei n, GLuint *ids) { glGenTransformFeedbacks(n, ids); }
 W64(opengl32, glGenVertexArrays, void, GLsizei n, GLuint *arrays) { glGenVertexArrays(n, arrays); }
 W64(opengl32, glGenerateMipmap, void, GLenum target) { glGenerateMipmap(target); }
@@ -367,11 +335,8 @@ W64(opengl32, glGetColorTable, void, GLenum target, GLenum format, GLenum type, 
 W64(opengl32, glGetColorTableEXT, void, GLenum p0, GLenum p1, GLenum p2, GLvoid *p3) { glGetColorTableEXT(p0, p1, p2, p3); }
 W64(opengl32, glGetColorTableParameterfv, void, GLenum target, GLenum pname, GLfloat *params) { glGetColorTableParameterfv(target, pname, params); }
 W64(opengl32, glGetColorTableParameterfvEXT, void, GLenum p0, GLenum p1, GLfloat *p2) { glGetColorTableParameterfvEXT(p0, p1, p2); }
-W64(opengl32, glGetColorTableParameterfvSGI, void, GLenum p0, GLenum p1, GLfloat *p2) { glGetColorTableParameterfvSGI(p0, p1, p2); }
 W64(opengl32, glGetColorTableParameteriv, void, GLenum target, GLenum pname, GLint *params) { glGetColorTableParameteriv(target, pname, params); }
 W64(opengl32, glGetColorTableParameterivEXT, void, GLenum p0, GLenum p1, GLint *p2) { glGetColorTableParameterivEXT(p0, p1, p2); }
-W64(opengl32, glGetColorTableParameterivSGI, void, GLenum p0, GLenum p1, GLint *p2) { glGetColorTableParameterivSGI(p0, p1, p2); }
-W64(opengl32, glGetColorTableSGI, void, GLenum p0, GLenum p1, GLenum p2, GLvoid *p3) { glGetColorTableSGI(p0, p1, p2, p3); }
 W64(opengl32, glGetCombinerInputParameterfvNV, void, GLenum p0, GLenum p1, GLenum p2, GLenum p3, GLfloat *p4) { glGetCombinerInputParameterfvNV(p0, p1, p2, p3, p4); }
 W64(opengl32, glGetCombinerInputParameterivNV, void, GLenum p0, GLenum p1, GLenum p2, GLenum p3, GLint *p4) { glGetCombinerInputParameterivNV(p0, p1, p2, p3, p4); }
 W64(opengl32, glGetCombinerOutputParameterfvNV, void, GLenum p0, GLenum p1, GLenum p2, GLfloat *p3) { glGetCombinerOutputParameterfvNV(p0, p1, p2, p3); }
@@ -380,11 +345,8 @@ W64(opengl32, glGetCombinerStageParameterfvNV, void, GLenum p0, GLenum p1, GLflo
 W64(opengl32, glGetCompressedTexImage, void, GLenum target, GLint lod, GLvoid *img) { glGetCompressedTexImage(target, lod, img); }
 W64(opengl32, glGetCompressedTexImageARB, void, GLenum target, GLint level, GLvoid *data) { glGetCompressedTexImageARB(target, level, data); }
 W64(opengl32, glGetConvolutionFilter, void, GLenum target, GLenum format, GLenum type, GLvoid *image) { glGetConvolutionFilter(target, format, type, image); }
-W64(opengl32, glGetConvolutionFilterEXT, void, GLenum p0, GLenum p1, GLenum p2, GLvoid *p3) { glGetConvolutionFilterEXT(p0, p1, p2, p3); }
 W64(opengl32, glGetConvolutionParameterfv, void, GLenum target, GLenum pname, GLfloat *params) { glGetConvolutionParameterfv(target, pname, params); }
-W64(opengl32, glGetConvolutionParameterfvEXT, void, GLenum p0, GLenum p1, GLfloat *p2) { glGetConvolutionParameterfvEXT(p0, p1, p2); }
 W64(opengl32, glGetConvolutionParameteriv, void, GLenum target, GLenum pname, GLint *params) { glGetConvolutionParameteriv(target, pname, params); }
-W64(opengl32, glGetConvolutionParameterivEXT, void, GLenum p0, GLenum p1, GLint *p2) { glGetConvolutionParameterivEXT(p0, p1, p2); }
 W64(opengl32, glGetDoublei_v, void, GLenum target, GLuint index, GLdouble *data) { glGetDoublei_v(target, index, data); }
 W64(opengl32, glGetDoublev, void, GLenum pname, GLdouble *params) { glGetDoublev(pname, params); }
 W64(opengl32, glGetError, GLenum) { return glGetError(); }
@@ -399,11 +361,8 @@ W64(opengl32, glGetFramebufferAttachmentParameteriv, void, GLenum target, GLenum
 W64(opengl32, glGetFramebufferAttachmentParameterivEXT, void, GLenum target, GLenum attachment, GLenum pname, GLint *params) { glGetFramebufferAttachmentParameterivEXT(target, attachment, pname, params); }
 W64(opengl32, glGetHandleARB, GLhandleARB, GLenum pname) { return glGetHandleARB(pname); }
 W64(opengl32, glGetHistogram, void, GLenum target, GLboolean reset, GLenum format, GLenum type, GLvoid *values) { glGetHistogram(target, reset, format, type, values); }
-W64(opengl32, glGetHistogramEXT, void, GLenum p0, GLboolean p1, GLenum p2, GLenum p3, GLvoid *p4) { glGetHistogramEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glGetHistogramParameterfv, void, GLenum target, GLenum pname, GLfloat *params) { glGetHistogramParameterfv(target, pname, params); }
-W64(opengl32, glGetHistogramParameterfvEXT, void, GLenum p0, GLenum p1, GLfloat *p2) { glGetHistogramParameterfvEXT(p0, p1, p2); }
 W64(opengl32, glGetHistogramParameteriv, void, GLenum target, GLenum pname, GLint *params) { glGetHistogramParameteriv(target, pname, params); }
-W64(opengl32, glGetHistogramParameterivEXT, void, GLenum p0, GLenum p1, GLint *p2) { glGetHistogramParameterivEXT(p0, p1, p2); }
 W64(opengl32, glGetInfoLogARB, void, GLhandleARB obj, GLsizei maxLength, GLsizei *length, GLcharARB *infoLog) { glGetInfoLogARB(obj, maxLength, length, infoLog); }
 W64(opengl32, glGetInteger64i_v, void, GLenum target, GLuint index, GLint64 *data) { glGetInteger64i_v(target, index, data); }
 W64(opengl32, glGetInteger64v, void, GLenum pname, GLint64 *params) { glGetInteger64v(pname, params); }
@@ -418,11 +377,8 @@ W64(opengl32, glGetMapiv, void, GLenum target, GLenum query, GLint *v) { glGetMa
 W64(opengl32, glGetMaterialfv, void, GLenum face, GLenum pname, GLfloat *params) { glGetMaterialfv(face, pname, params); }
 W64(opengl32, glGetMaterialiv, void, GLenum face, GLenum pname, GLint *params) { glGetMaterialiv(face, pname, params); }
 W64(opengl32, glGetMinmax, void, GLenum target, GLboolean reset, GLenum format, GLenum type, GLvoid *values) { glGetMinmax(target, reset, format, type, values); }
-W64(opengl32, glGetMinmaxEXT, void, GLenum p0, GLboolean p1, GLenum p2, GLenum p3, GLvoid *p4) { glGetMinmaxEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glGetMinmaxParameterfv, void, GLenum target, GLenum pname, GLfloat *params) { glGetMinmaxParameterfv(target, pname, params); }
-W64(opengl32, glGetMinmaxParameterfvEXT, void, GLenum p0, GLenum p1, GLfloat *p2) { glGetMinmaxParameterfvEXT(p0, p1, p2); }
 W64(opengl32, glGetMinmaxParameteriv, void, GLenum target, GLenum pname, GLint *params) { glGetMinmaxParameteriv(target, pname, params); }
-W64(opengl32, glGetMinmaxParameterivEXT, void, GLenum p0, GLenum p1, GLint *p2) { glGetMinmaxParameterivEXT(p0, p1, p2); }
 W64(opengl32, glGetMultisamplefv, void, GLenum pname, GLuint index, GLfloat *val) { glGetMultisamplefv(pname, index, val); }
 W64(opengl32, glGetObjectLabelEXT, void, GLenum type, GLuint object, GLsizei bufSize, GLsizei *length, GLchar *label) { glGetObjectLabelEXT(type, object, bufSize, length, label); }
 W64(opengl32, glGetObjectParameterfvARB, void, GLhandleARB obj, GLenum pname, GLfloat *params) { glGetObjectParameterfvARB(obj, pname, params); }
@@ -431,7 +387,6 @@ W64(opengl32, glGetPixelMapfv, void, GLenum map, GLfloat *values) { glGetPixelMa
 W64(opengl32, glGetPixelMapuiv, void, GLenum map, GLuint *values) { glGetPixelMapuiv(map, values); }
 W64(opengl32, glGetPixelMapusv, void, GLenum map, GLushort *values) { glGetPixelMapusv(map, values); }
 W64(opengl32, glGetPointerv, void, GLenum pname, GLvoid **params) { glGetPointerv(pname, params); }
-W64(opengl32, glGetPointervEXT, void, GLenum p0, GLvoid **p1) { glGetPointervEXT(p0, p1); }
 W64(opengl32, glGetPolygonStipple, void, GLubyte *mask) { glGetPolygonStipple(mask); }
 W64(opengl32, glGetProgramBinary, void, GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, GLvoid *binary) { glGetProgramBinary(program, bufSize, length, binaryFormat, binary); }
 W64(opengl32, glGetProgramEnvParameterdvARB, void, GLenum target, GLuint index, GLdouble *params) { glGetProgramEnvParameterdvARB(target, index, params); }
@@ -439,16 +394,12 @@ W64(opengl32, glGetProgramEnvParameterfvARB, void, GLenum target, GLuint index, 
 W64(opengl32, glGetProgramInfoLog, void, GLuint program, GLsizei bufSize, GLsizei *length, GLchar *infoLog) { glGetProgramInfoLog(program, bufSize, length, infoLog); }
 W64(opengl32, glGetProgramLocalParameterdvARB, void, GLenum target, GLuint index, GLdouble *params) { glGetProgramLocalParameterdvARB(target, index, params); }
 W64(opengl32, glGetProgramLocalParameterfvARB, void, GLenum target, GLuint index, GLfloat *params) { glGetProgramLocalParameterfvARB(target, index, params); }
-W64(opengl32, glGetProgramParameterdvNV, void, GLenum target, GLuint index, GLenum pname, GLdouble *params) { glGetProgramParameterdvNV(target, index, pname, params); }
-W64(opengl32, glGetProgramParameterfvNV, void, GLenum target, GLuint index, GLenum pname, GLfloat *params) { glGetProgramParameterfvNV(target, index, pname, params); }
 W64(opengl32, glGetProgramPipelineInfoLog, void, GLuint pipeline, GLsizei bufSize, GLsizei *length, GLchar *infoLog) { glGetProgramPipelineInfoLog(pipeline, bufSize, length, infoLog); }
 W64(opengl32, glGetProgramPipelineiv, void, GLuint pipeline, GLenum pname, GLint *params) { glGetProgramPipelineiv(pipeline, pname, params); }
 W64(opengl32, glGetProgramStageiv, void, GLuint program, GLenum shadertype, GLenum pname, GLint *values) { glGetProgramStageiv(program, shadertype, pname, values); }
 W64(opengl32, glGetProgramStringARB, void, GLenum target, GLenum pname, GLvoid *string) { glGetProgramStringARB(target, pname, string); }
-W64(opengl32, glGetProgramStringNV, void, GLuint id, GLenum pname, GLubyte *program) { glGetProgramStringNV(id, pname, program); }
 W64(opengl32, glGetProgramiv, void, GLuint program, GLenum pname, GLint *params) { glGetProgramiv(program, pname, params); }
 W64(opengl32, glGetProgramivARB, void, GLenum target, GLenum pname, GLint *params) { glGetProgramivARB(target, pname, params); }
-W64(opengl32, glGetProgramivNV, void, GLuint id, GLenum pname, GLint *params) { glGetProgramivNV(id, pname, params); }
 W64(opengl32, glGetQueryIndexediv, void, GLenum target, GLuint index, GLenum pname, GLint *params) { glGetQueryIndexediv(target, index, pname, params); }
 W64(opengl32, glGetQueryObjecti64v, void, GLuint id, GLenum pname, GLint64 *params) { glGetQueryObjecti64v(id, pname, params); }
 W64(opengl32, glGetQueryObjecti64vEXT, void, GLuint id, GLenum pname, GLint64EXT *params) { glGetQueryObjecti64vEXT(id, pname, params); }
@@ -467,7 +418,6 @@ W64(opengl32, glGetSamplerParameterIuiv, void, GLuint sampler, GLenum pname, GLu
 W64(opengl32, glGetSamplerParameterfv, void, GLuint sampler, GLenum pname, GLfloat *params) { glGetSamplerParameterfv(sampler, pname, params); }
 W64(opengl32, glGetSamplerParameteriv, void, GLuint sampler, GLenum pname, GLint *params) { glGetSamplerParameteriv(sampler, pname, params); }
 W64(opengl32, glGetSeparableFilter, void, GLenum target, GLenum format, GLenum type, GLvoid *row, GLvoid *column, GLvoid *span) { glGetSeparableFilter(target, format, type, row, column, span); }
-W64(opengl32, glGetSeparableFilterEXT, void, GLenum p0, GLenum p1, GLenum p2, GLvoid *p3, GLvoid *p4, GLvoid *p5) { glGetSeparableFilterEXT(p0, p1, p2, p3, p4, p5); }
 W64(opengl32, glGetShaderInfoLog, void, GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *infoLog) { glGetShaderInfoLog(shader, bufSize, length, infoLog); }
 W64(opengl32, glGetShaderPrecisionFormat, void, GLenum shadertype, GLenum precisiontype, GLint *range, GLint *precision) { glGetShaderPrecisionFormat(shadertype, precisiontype, range, precision); }
 W64(opengl32, glGetShaderSource, void, GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *source) { glGetShaderSource(shader, bufSize, length, source); }
@@ -492,7 +442,6 @@ W64(opengl32, glGetTexParameterIuiv, void, GLenum target, GLenum pname, GLuint *
 W64(opengl32, glGetTexParameterIuivEXT, void, GLenum target, GLenum pname, GLuint *params) { glGetTexParameterIuivEXT(target, pname, params); }
 W64(opengl32, glGetTexParameterfv, void, GLenum target, GLenum pname, GLfloat *params) { glGetTexParameterfv(target, pname, params); }
 W64(opengl32, glGetTexParameteriv, void, GLenum target, GLenum pname, GLint *params) { glGetTexParameteriv(target, pname, params); }
-W64(opengl32, glGetTrackMatrixivNV, void, GLenum target, GLuint address, GLenum pname, GLint *params) { glGetTrackMatrixivNV(target, address, pname, params); }
 W64(opengl32, glGetTransformFeedbackVarying, void, GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, GLenum *type, GLchar *name) { glGetTransformFeedbackVarying(program, index, bufSize, length, size, type, name); }
 W64(opengl32, glGetTransformFeedbackVaryingEXT, void, GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, GLenum *type, GLchar *name) { glGetTransformFeedbackVaryingEXT(program, index, bufSize, length, size, type, name); }
 W64(opengl32, glGetUniformBlockIndex, GLuint, GLuint program, const GLchar *uniformBlockName) { return glGetUniformBlockIndex(program, uniformBlockName); }
@@ -516,22 +465,16 @@ W64(opengl32, glGetVertexAttribIuivEXT, void, GLuint index, GLenum pname, GLuint
 W64(opengl32, glGetVertexAttribLdv, void, GLuint index, GLenum pname, GLdouble *params) { glGetVertexAttribLdv(index, pname, params); }
 W64(opengl32, glGetVertexAttribPointerv, void, GLuint index, GLenum pname, GLvoid **pointer) { glGetVertexAttribPointerv(index, pname, pointer); }
 W64(opengl32, glGetVertexAttribPointervARB, void, GLuint index, GLenum pname, GLvoid **pointer) { glGetVertexAttribPointervARB(index, pname, pointer); }
-W64(opengl32, glGetVertexAttribPointervNV, void, GLuint index, GLenum pname, GLvoid **pointer) { glGetVertexAttribPointervNV(index, pname, pointer); }
 W64(opengl32, glGetVertexAttribdv, void, GLuint index, GLenum pname, GLdouble *params) { glGetVertexAttribdv(index, pname, params); }
 W64(opengl32, glGetVertexAttribdvARB, void, GLuint index, GLenum pname, GLdouble *params) { glGetVertexAttribdvARB(index, pname, params); }
-W64(opengl32, glGetVertexAttribdvNV, void, GLuint index, GLenum pname, GLdouble *params) { glGetVertexAttribdvNV(index, pname, params); }
 W64(opengl32, glGetVertexAttribfv, void, GLuint index, GLenum pname, GLfloat *params) { glGetVertexAttribfv(index, pname, params); }
 W64(opengl32, glGetVertexAttribfvARB, void, GLuint index, GLenum pname, GLfloat *params) { glGetVertexAttribfvARB(index, pname, params); }
-W64(opengl32, glGetVertexAttribfvNV, void, GLuint index, GLenum pname, GLfloat *params) { glGetVertexAttribfvNV(index, pname, params); }
 W64(opengl32, glGetVertexAttribiv, void, GLuint index, GLenum pname, GLint *params) { glGetVertexAttribiv(index, pname, params); }
 W64(opengl32, glGetVertexAttribivARB, void, GLuint index, GLenum pname, GLint *params) { glGetVertexAttribivARB(index, pname, params); }
-W64(opengl32, glGetVertexAttribivNV, void, GLuint index, GLenum pname, GLint *params) { glGetVertexAttribivNV(index, pname, params); }
 W64(opengl32, glHint, void, GLenum target, GLenum mode) { glHint(target, mode); }
 W64(opengl32, glHistogram, void, GLenum target, GLsizei width, GLenum internalformat, GLboolean sink) { glHistogram(target, width, internalformat, sink); }
-W64(opengl32, glHistogramEXT, void, GLenum p0, GLsizei p1, GLenum p2, GLboolean p3) { glHistogramEXT(p0, p1, p2, p3); }
 W64(opengl32, glIndexMask, void, GLuint mask) { glIndexMask(mask); }
 W64(opengl32, glIndexPointer, void, GLenum type, GLsizei stride, const GLvoid *pointer) { glIndexPointer(type, stride, pointer); }
-W64(opengl32, glIndexPointerEXT, void, GLenum p0, GLsizei p1, GLsizei p2, const GLvoid *p3) { glIndexPointerEXT(p0, p1, p2, p3); }
 W64(opengl32, glIndexd, void, GLdouble c) { glIndexd(c); }
 W64(opengl32, glIndexdv, void, const GLdouble *c) { glIndexdv(c); }
 W64(opengl32, glIndexf, void, GLfloat c) { glIndexf(c); }
@@ -555,7 +498,6 @@ W64(opengl32, glIsFramebufferEXT, GLboolean, GLuint framebuffer) { return glIsFr
 W64(opengl32, glIsList, GLboolean, GLuint list) { return glIsList(list); }
 W64(opengl32, glIsProgram, GLboolean, GLuint program) { return glIsProgram(program); }
 W64(opengl32, glIsProgramARB, GLboolean, GLuint program) { return glIsProgramARB(program); }
-W64(opengl32, glIsProgramNV, GLboolean, GLuint id) { return glIsProgramNV(id); }
 W64(opengl32, glIsProgramPipeline, GLboolean, GLuint pipeline) { return glIsProgramPipeline(pipeline); }
 W64(opengl32, glIsQuery, GLboolean, GLuint id) { return glIsQuery(id); }
 W64(opengl32, glIsQueryARB, GLboolean, GLuint id) { return glIsQueryARB(id); }
@@ -565,7 +507,6 @@ W64(opengl32, glIsSampler, GLboolean, GLuint sampler) { return glIsSampler(sampl
 W64(opengl32, glIsShader, GLboolean, GLuint shader) { return glIsShader(shader); }
 W64(opengl32, glIsSync, GLboolean, GLsync sync) { return glIsSync(sync); }
 W64(opengl32, glIsTexture, GLboolean, GLuint texture) { return glIsTexture(texture); }
-W64(opengl32, glIsTextureEXT, GLboolean, GLuint p0) { return glIsTextureEXT(p0); }
 W64(opengl32, glIsTransformFeedback, GLboolean, GLuint id) { return glIsTransformFeedback(id); }
 W64(opengl32, glIsVertexArray, GLboolean, GLuint array) { return glIsVertexArray(array); }
 W64(opengl32, glLabelObjectEXT, void, GLenum type, GLuint object, GLsizei length, const GLchar *label) { glLabelObjectEXT(type, object, length, label); }
@@ -586,7 +527,6 @@ W64(opengl32, glLoadIdentity, void) { glLoadIdentity(); }
 W64(opengl32, glLoadMatrixd, void, const GLdouble *m) { glLoadMatrixd(m); }
 W64(opengl32, glLoadMatrixf, void, const GLfloat *m) { glLoadMatrixf(m); }
 W64(opengl32, glLoadName, void, GLuint name) { glLoadName(name); }
-W64(opengl32, glLoadProgramNV, void, GLenum target, GLuint id, GLsizei len, const GLubyte *program) { glLoadProgramNV(target, id, len, program); }
 W64(opengl32, glLoadTransposeMatrixd, void, const GLdouble *m) { glLoadTransposeMatrixd(m); }
 W64(opengl32, glLoadTransposeMatrixdARB, void, const GLdouble *m) { glLoadTransposeMatrixdARB(m); }
 W64(opengl32, glLoadTransposeMatrixf, void, const GLfloat *m) { glLoadTransposeMatrixf(m); }
@@ -611,7 +551,6 @@ W64(opengl32, glMaterialiv, void, GLenum face, GLenum pname, const GLint *params
 W64(opengl32, glMatrixMode, void, GLenum mode) { glMatrixMode(mode); }
 W64(opengl32, glMinSampleShading, void, GLfloat value) { glMinSampleShading(value); }
 W64(opengl32, glMinmax, void, GLenum target, GLenum internalformat, GLboolean sink) { glMinmax(target, internalformat, sink); }
-W64(opengl32, glMinmaxEXT, void, GLenum p0, GLenum p1, GLboolean p2) { glMinmaxEXT(p0, p1, p2); }
 W64(opengl32, glMultMatrixd, void, const GLdouble *m) { glMultMatrixd(m); }
 W64(opengl32, glMultMatrixf, void, const GLfloat *m) { glMultMatrixf(m); }
 W64(opengl32, glMultTransposeMatrixd, void, const GLdouble *m) { glMultTransposeMatrixd(m); }
@@ -699,7 +638,6 @@ W64(opengl32, glNormal3iv, void, const GLint *v) { glNormal3iv(v); }
 W64(opengl32, glNormal3s, void, GLshort nx, GLshort ny, GLshort nz) { glNormal3s(nx, ny, nz); }
 W64(opengl32, glNormal3sv, void, const GLshort *v) { glNormal3sv(v); }
 W64(opengl32, glNormalPointer, void, GLenum type, GLsizei stride, const GLvoid *pointer) { glNormalPointer(type, stride, pointer); }
-W64(opengl32, glNormalPointerEXT, void, GLenum p0, GLsizei p1, GLsizei p2, const GLvoid *p3) { glNormalPointerEXT(p0, p1, p2, p3); }
 W64(opengl32, glOrtho, void, GLdouble left, GLdouble right, GLdouble bottom, GLdouble top, GLdouble zNear, GLdouble zFar) { glOrtho(left, right, bottom, top, zNear, zFar); }
 W64(opengl32, glPNTrianglesfATI, void, GLenum pname, GLfloat param) { glPNTrianglesfATI(pname, param); }
 W64(opengl32, glPNTrianglesfATIX, void, GLenum pname, GLfloat param) { glPNTrianglesfATIX(pname, param); }
@@ -728,7 +666,6 @@ W64(opengl32, glPointParameterivNV, void, GLenum pname, const GLint *params) { g
 W64(opengl32, glPointSize, void, GLfloat size) { glPointSize(size); }
 W64(opengl32, glPolygonMode, void, GLenum face, GLenum mode) { glPolygonMode(face, mode); }
 W64(opengl32, glPolygonOffset, void, GLfloat factor, GLfloat units) { glPolygonOffset(factor, units); }
-W64(opengl32, glPolygonOffsetEXT, void, GLfloat factor, GLfloat bias) { glPolygonOffsetEXT(factor, bias); }
 W64(opengl32, glPolygonStipple, void, const GLubyte *mask) { glPolygonStipple(mask); }
 W64(opengl32, glPopAttrib, void) { glPopAttrib(); }
 W64(opengl32, glPopClientAttrib, void) { glPopClientAttrib(); }
@@ -737,7 +674,6 @@ W64(opengl32, glPopMatrix, void) { glPopMatrix(); }
 W64(opengl32, glPopName, void) { glPopName(); }
 W64(opengl32, glPrimitiveRestartIndex, void, GLuint index) { glPrimitiveRestartIndex(index); }
 W64(opengl32, glPrioritizeTextures, void, GLsizei n, const GLuint *textures, const GLclampf *priorities) { glPrioritizeTextures(n, textures, priorities); }
-W64(opengl32, glPrioritizeTexturesEXT, void, GLsizei p0, const GLuint *p1, const GLclampf *p2) { glPrioritizeTexturesEXT(p0, p1, p2); }
 W64(opengl32, glProgramBinary, void, GLuint program, GLenum binaryFormat, const GLvoid *binary, GLsizei length) { glProgramBinary(program, binaryFormat, binary, length); }
 W64(opengl32, glProgramEnvParameter4dARB, void, GLenum target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) { glProgramEnvParameter4dARB(target, index, x, y, z, w); }
 W64(opengl32, glProgramEnvParameter4dvARB, void, GLenum target, GLuint index, const GLdouble *params) { glProgramEnvParameter4dvARB(target, index, params); }
@@ -749,14 +685,8 @@ W64(opengl32, glProgramLocalParameter4dvARB, void, GLenum target, GLuint index, 
 W64(opengl32, glProgramLocalParameter4fARB, void, GLenum target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) { glProgramLocalParameter4fARB(target, index, x, y, z, w); }
 W64(opengl32, glProgramLocalParameter4fvARB, void, GLenum target, GLuint index, const GLfloat *params) { glProgramLocalParameter4fvARB(target, index, params); }
 W64(opengl32, glProgramLocalParameters4fvEXT, void, GLenum target, GLuint index, GLsizei count, const GLfloat *params) { glProgramLocalParameters4fvEXT(target, index, count, params); }
-W64(opengl32, glProgramParameter4dNV, void, GLenum target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) { glProgramParameter4dNV(target, index, x, y, z, w); }
-W64(opengl32, glProgramParameter4dvNV, void, GLenum target, GLuint index, const GLdouble *params) { glProgramParameter4dvNV(target, index, params); }
-W64(opengl32, glProgramParameter4fNV, void, GLenum target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) { glProgramParameter4fNV(target, index, x, y, z, w); }
-W64(opengl32, glProgramParameter4fvNV, void, GLenum target, GLuint index, const GLfloat *params) { glProgramParameter4fvNV(target, index, params); }
 W64(opengl32, glProgramParameteri, void, GLuint program, GLenum pname, GLint value) { glProgramParameteri(program, pname, value); }
 W64(opengl32, glProgramParameteriEXT, void, GLuint program, GLenum pname, GLint value) { glProgramParameteriEXT(program, pname, value); }
-W64(opengl32, glProgramParameters4dvNV, void, GLenum target, GLuint index, GLuint num, const GLdouble *params) { glProgramParameters4dvNV(target, index, num, params); }
-W64(opengl32, glProgramParameters4fvNV, void, GLenum target, GLuint index, GLuint num, const GLfloat *params) { glProgramParameters4fvNV(target, index, num, params); }
 W64(opengl32, glProgramStringARB, void, GLenum target, GLenum format, GLsizei len, const GLvoid *string) { glProgramStringARB(target, format, len, string); }
 W64(opengl32, glProgramUniform1d, void, GLuint program, GLint location, GLdouble v0) { glProgramUniform1d(program, location, v0); }
 W64(opengl32, glProgramUniform1dv, void, GLuint program, GLint location, GLsizei count, const GLdouble *value) { glProgramUniform1dv(program, location, count, value); }
@@ -856,11 +786,8 @@ W64(opengl32, glRenderbufferStorage, void, GLenum target, GLenum internalformat,
 W64(opengl32, glRenderbufferStorageEXT, void, GLenum target, GLenum internalformat, GLsizei width, GLsizei height) { glRenderbufferStorageEXT(target, internalformat, width, height); }
 W64(opengl32, glRenderbufferStorageMultisample, void, GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) { glRenderbufferStorageMultisample(target, samples, internalformat, width, height); }
 W64(opengl32, glRenderbufferStorageMultisampleEXT, void, GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) { glRenderbufferStorageMultisampleEXT(target, samples, internalformat, width, height); }
-W64(opengl32, glRequestResidentProgramsNV, void, GLsizei n, GLuint *ids) { glRequestResidentProgramsNV(n, ids); }
 W64(opengl32, glResetHistogram, void, GLenum target) { glResetHistogram(target); }
-W64(opengl32, glResetHistogramEXT, void, GLenum p0) { glResetHistogramEXT(p0); }
 W64(opengl32, glResetMinmax, void, GLenum target) { glResetMinmax(target); }
-W64(opengl32, glResetMinmaxEXT, void, GLenum p0) { glResetMinmaxEXT(p0); }
 W64(opengl32, glResumeTransformFeedback, void) { glResumeTransformFeedback(); }
 W64(opengl32, glRotated, void, GLdouble angle, GLdouble x, GLdouble y, GLdouble z) { glRotated(angle, x, y, z); }
 W64(opengl32, glRotatef, void, GLfloat angle, GLfloat x, GLfloat y, GLfloat z) { glRotatef(angle, x, y, z); }
@@ -915,7 +842,6 @@ W64(opengl32, glSecondaryColorPointer, void, GLint size, GLenum type, GLsizei st
 W64(opengl32, glSecondaryColorPointerEXT, void, GLint size, GLenum type, GLsizei stride, const GLvoid *pointer) { glSecondaryColorPointerEXT(size, type, stride, pointer); }
 W64(opengl32, glSelectBuffer, void, GLsizei size, GLuint *buffer) { glSelectBuffer(size, buffer); }
 W64(opengl32, glSeparableFilter2D, void, GLenum target, GLenum internalformat, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *row, const GLvoid *column) { glSeparableFilter2D(target, internalformat, width, height, format, type, row, column); }
-W64(opengl32, glSeparableFilter2DEXT, void, GLenum p0, GLenum p1, GLsizei p2, GLsizei p3, GLenum p4, GLenum p5, const GLvoid *p6, const GLvoid *p7) { glSeparableFilter2DEXT(p0, p1, p2, p3, p4, p5, p6, p7); }
 W64(opengl32, glShadeModel, void, GLenum mode) { glShadeModel(mode); }
 W64(opengl32, glShaderBinary, void, GLsizei count, const GLuint *shaders, GLenum binaryformat, const GLvoid *binary, GLsizei length) { glShaderBinary(count, shaders, binaryformat, binary, length); }
 W64(opengl32, glShaderSource, void, GLuint shader, GLsizei count, const GLchar* const *string, const GLint *length) { glShaderSource(shader, count, string, length); }
@@ -962,7 +888,6 @@ W64(opengl32, glTexCoord4iv, void, const GLint *v) { glTexCoord4iv(v); }
 W64(opengl32, glTexCoord4s, void, GLshort s, GLshort t, GLshort r, GLshort q) { glTexCoord4s(s, t, r, q); }
 W64(opengl32, glTexCoord4sv, void, const GLshort *v) { glTexCoord4sv(v); }
 W64(opengl32, glTexCoordPointer, void, GLint size, GLenum type, GLsizei stride, const GLvoid *pointer) { glTexCoordPointer(size, type, stride, pointer); }
-W64(opengl32, glTexCoordPointerEXT, void, GLint p0, GLenum p1, GLsizei p2, GLsizei p3, const GLvoid *p4) { glTexCoordPointerEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glTexEnvf, void, GLenum target, GLenum pname, GLfloat param) { glTexEnvf(target, pname, param); }
 W64(opengl32, glTexEnvfv, void, GLenum target, GLenum pname, const GLfloat *params) { glTexEnvfv(target, pname, params); }
 W64(opengl32, glTexEnvi, void, GLenum target, GLenum pname, GLint param) { glTexEnvi(target, pname, param); }
@@ -977,7 +902,6 @@ W64(opengl32, glTexImage1D, void, GLenum target, GLint level, GLint internalform
 W64(opengl32, glTexImage2D, void, GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const GLvoid *pixels) { glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
 W64(opengl32, glTexImage2DMultisample, void, GLenum target, GLsizei samples, GLint internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations) { glTexImage2DMultisample(target, samples, internalformat, width, height, fixedsamplelocations); }
 W64(opengl32, glTexImage3D, void, GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const GLvoid *pixels) { glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
-W64(opengl32, glTexImage3DEXT, void, GLenum p0, GLint p1, GLenum p2, GLsizei p3, GLsizei p4, GLsizei p5, GLint p6, GLenum p7, GLenum p8, const GLvoid *p9) { glTexImage3DEXT(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9); }
 W64(opengl32, glTexImage3DMultisample, void, GLenum target, GLsizei samples, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLboolean fixedsamplelocations) { glTexImage3DMultisample(target, samples, internalformat, width, height, depth, fixedsamplelocations); }
 W64(opengl32, glTexParameterIiv, void, GLenum target, GLenum pname, const GLint *params) { glTexParameterIiv(target, pname, params); }
 W64(opengl32, glTexParameterIivEXT, void, GLenum target, GLenum pname, GLint *params) { glTexParameterIivEXT(target, pname, params); }
@@ -988,13 +912,9 @@ W64(opengl32, glTexParameterfv, void, GLenum target, GLenum pname, const GLfloat
 W64(opengl32, glTexParameteri, void, GLenum target, GLenum pname, GLint param) { glTexParameteri(target, pname, param); }
 W64(opengl32, glTexParameteriv, void, GLenum target, GLenum pname, const GLint *params) { glTexParameteriv(target, pname, params); }
 W64(opengl32, glTexSubImage1D, void, GLenum target, GLint level, GLint xoffset, GLsizei width, GLenum format, GLenum type, const GLvoid *pixels) { glTexSubImage1D(target, level, xoffset, width, format, type, pixels); }
-W64(opengl32, glTexSubImage1DEXT, void, GLenum p0, GLint p1, GLint p2, GLsizei p3, GLenum p4, GLenum p5, const GLvoid *p6) { glTexSubImage1DEXT(p0, p1, p2, p3, p4, p5, p6); }
 W64(opengl32, glTexSubImage2D, void, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *pixels) { glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
-W64(opengl32, glTexSubImage2DEXT, void, GLenum p0, GLint p1, GLint p2, GLint p3, GLsizei p4, GLsizei p5, GLenum p6, GLenum p7, const GLvoid *p8) { glTexSubImage2DEXT(p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 W64(opengl32, glTexSubImage3D, void, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const GLvoid *pixels) { glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels); }
-W64(opengl32, glTexSubImage3DEXT, void, GLenum p0, GLint p1, GLint p2, GLint p3, GLint p4, GLsizei p5, GLsizei p6, GLsizei p7, GLenum p8, GLenum p9, const GLvoid *p10) { glTexSubImage3DEXT(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10); }
 W64(opengl32, glTextureBarrierNV, void) { glTextureBarrierNV(); }
-W64(opengl32, glTrackMatrixNV, void, GLenum target, GLuint address, GLenum matrix, GLenum transform) { glTrackMatrixNV(target, address, matrix, transform); }
 W64(opengl32, glTransformFeedbackVaryings, void, GLuint program, GLsizei count, const GLchar* const *varyings, GLenum bufferMode) { glTransformFeedbackVaryings(program, count, varyings, bufferMode); }
 W64(opengl32, glTransformFeedbackVaryingsEXT, void, GLuint program, GLsizei count, const GLchar* const *varyings, GLenum bufferMode) { glTransformFeedbackVaryingsEXT(program, count, varyings, bufferMode); }
 W64(opengl32, glTranslated, void, GLdouble x, GLdouble y, GLdouble z) { glTranslated(x, y, z); }
@@ -1112,61 +1032,42 @@ W64(opengl32, glVertex4i, void, GLint x, GLint y, GLint z, GLint w) { glVertex4i
 W64(opengl32, glVertex4iv, void, const GLint *v) { glVertex4iv(v); }
 W64(opengl32, glVertex4s, void, GLshort x, GLshort y, GLshort z, GLshort w) { glVertex4s(x, y, z, w); }
 W64(opengl32, glVertex4sv, void, const GLshort *v) { glVertex4sv(v); }
-W64(opengl32, glVertexArrayRangeNV, void, GLsizei p0, const GLvoid *p1) { glVertexArrayRangeNV(p0, p1); }
 W64(opengl32, glVertexAttrib1d, void, GLuint index, GLdouble x) { glVertexAttrib1d(index, x); }
 W64(opengl32, glVertexAttrib1dARB, void, GLuint index, GLdouble x) { glVertexAttrib1dARB(index, x); }
-W64(opengl32, glVertexAttrib1dNV, void, GLuint index, GLdouble x) { glVertexAttrib1dNV(index, x); }
 W64(opengl32, glVertexAttrib1dv, void, GLuint index, const GLdouble *v) { glVertexAttrib1dv(index, v); }
 W64(opengl32, glVertexAttrib1dvARB, void, GLuint index, const GLdouble *v) { glVertexAttrib1dvARB(index, v); }
-W64(opengl32, glVertexAttrib1dvNV, void, GLuint index, GLdouble *v) { glVertexAttrib1dvNV(index, v); }
 W64(opengl32, glVertexAttrib1f, void, GLuint index, GLfloat x) { glVertexAttrib1f(index, x); }
 W64(opengl32, glVertexAttrib1fARB, void, GLuint index, GLfloat x) { glVertexAttrib1fARB(index, x); }
-W64(opengl32, glVertexAttrib1fNV, void, GLuint index, GLfloat x) { glVertexAttrib1fNV(index, x); }
 W64(opengl32, glVertexAttrib1fv, void, GLuint index, const GLfloat *v) { glVertexAttrib1fv(index, v); }
 W64(opengl32, glVertexAttrib1fvARB, void, GLuint index, const GLfloat *v) { glVertexAttrib1fvARB(index, v); }
-W64(opengl32, glVertexAttrib1fvNV, void, GLuint index, GLfloat *v) { glVertexAttrib1fvNV(index, v); }
 W64(opengl32, glVertexAttrib1s, void, GLuint index, GLshort x) { glVertexAttrib1s(index, x); }
 W64(opengl32, glVertexAttrib1sARB, void, GLuint index, GLshort x) { glVertexAttrib1sARB(index, x); }
-W64(opengl32, glVertexAttrib1sNV, void, GLuint index, GLshort x) { glVertexAttrib1sNV(index, x); }
 W64(opengl32, glVertexAttrib1sv, void, GLuint index, const GLshort *v) { glVertexAttrib1sv(index, v); }
 W64(opengl32, glVertexAttrib1svARB, void, GLuint index, const GLshort *v) { glVertexAttrib1svARB(index, v); }
-W64(opengl32, glVertexAttrib1svNV, void, GLuint index, GLshort *v) { glVertexAttrib1svNV(index, v); }
 W64(opengl32, glVertexAttrib2d, void, GLuint index, GLdouble x, GLdouble y) { glVertexAttrib2d(index, x, y); }
 W64(opengl32, glVertexAttrib2dARB, void, GLuint index, GLdouble x, GLdouble y) { glVertexAttrib2dARB(index, x, y); }
-W64(opengl32, glVertexAttrib2dNV, void, GLuint index, GLdouble x, GLdouble y) { glVertexAttrib2dNV(index, x, y); }
 W64(opengl32, glVertexAttrib2dv, void, GLuint index, const GLdouble *v) { glVertexAttrib2dv(index, v); }
 W64(opengl32, glVertexAttrib2dvARB, void, GLuint index, const GLdouble *v) { glVertexAttrib2dvARB(index, v); }
-W64(opengl32, glVertexAttrib2dvNV, void, GLuint index, GLdouble *v) { glVertexAttrib2dvNV(index, v); }
 W64(opengl32, glVertexAttrib2f, void, GLuint index, GLfloat x, GLfloat y) { glVertexAttrib2f(index, x, y); }
 W64(opengl32, glVertexAttrib2fARB, void, GLuint index, GLfloat x, GLfloat y) { glVertexAttrib2fARB(index, x, y); }
-W64(opengl32, glVertexAttrib2fNV, void, GLuint index, GLfloat x, GLfloat y) { glVertexAttrib2fNV(index, x, y); }
 W64(opengl32, glVertexAttrib2fv, void, GLuint index, const GLfloat *v) { glVertexAttrib2fv(index, v); }
 W64(opengl32, glVertexAttrib2fvARB, void, GLuint index, const GLfloat *v) { glVertexAttrib2fvARB(index, v); }
-W64(opengl32, glVertexAttrib2fvNV, void, GLuint index, GLfloat *v) { glVertexAttrib2fvNV(index, v); }
 W64(opengl32, glVertexAttrib2s, void, GLuint index, GLshort x, GLshort y) { glVertexAttrib2s(index, x, y); }
 W64(opengl32, glVertexAttrib2sARB, void, GLuint index, GLshort x, GLshort y) { glVertexAttrib2sARB(index, x, y); }
-W64(opengl32, glVertexAttrib2sNV, void, GLuint index, GLshort x, GLshort y) { glVertexAttrib2sNV(index, x, y); }
 W64(opengl32, glVertexAttrib2sv, void, GLuint index, const GLshort *v) { glVertexAttrib2sv(index, v); }
 W64(opengl32, glVertexAttrib2svARB, void, GLuint index, const GLshort *v) { glVertexAttrib2svARB(index, v); }
-W64(opengl32, glVertexAttrib2svNV, void, GLuint index, GLshort *v) { glVertexAttrib2svNV(index, v); }
 W64(opengl32, glVertexAttrib3d, void, GLuint index, GLdouble x, GLdouble y, GLdouble z) { glVertexAttrib3d(index, x, y, z); }
 W64(opengl32, glVertexAttrib3dARB, void, GLuint index, GLdouble x, GLdouble y, GLdouble z) { glVertexAttrib3dARB(index, x, y, z); }
-W64(opengl32, glVertexAttrib3dNV, void, GLuint index, GLdouble x, GLdouble y, GLdouble z) { glVertexAttrib3dNV(index, x, y, z); }
 W64(opengl32, glVertexAttrib3dv, void, GLuint index, const GLdouble *v) { glVertexAttrib3dv(index, v); }
 W64(opengl32, glVertexAttrib3dvARB, void, GLuint index, const GLdouble *v) { glVertexAttrib3dvARB(index, v); }
-W64(opengl32, glVertexAttrib3dvNV, void, GLuint index, GLdouble *v) { glVertexAttrib3dvNV(index, v); }
 W64(opengl32, glVertexAttrib3f, void, GLuint index, GLfloat x, GLfloat y, GLfloat z) { glVertexAttrib3f(index, x, y, z); }
 W64(opengl32, glVertexAttrib3fARB, void, GLuint index, GLfloat x, GLfloat y, GLfloat z) { glVertexAttrib3fARB(index, x, y, z); }
-W64(opengl32, glVertexAttrib3fNV, void, GLuint index, GLfloat x, GLfloat y, GLfloat z) { glVertexAttrib3fNV(index, x, y, z); }
 W64(opengl32, glVertexAttrib3fv, void, GLuint index, const GLfloat *v) { glVertexAttrib3fv(index, v); }
 W64(opengl32, glVertexAttrib3fvARB, void, GLuint index, const GLfloat *v) { glVertexAttrib3fvARB(index, v); }
-W64(opengl32, glVertexAttrib3fvNV, void, GLuint index, GLfloat *v) { glVertexAttrib3fvNV(index, v); }
 W64(opengl32, glVertexAttrib3s, void, GLuint index, GLshort x, GLshort y, GLshort z) { glVertexAttrib3s(index, x, y, z); }
 W64(opengl32, glVertexAttrib3sARB, void, GLuint index, GLshort x, GLshort y, GLshort z) { glVertexAttrib3sARB(index, x, y, z); }
-W64(opengl32, glVertexAttrib3sNV, void, GLuint index, GLshort x, GLshort y, GLshort z) { glVertexAttrib3sNV(index, x, y, z); }
 W64(opengl32, glVertexAttrib3sv, void, GLuint index, const GLshort *v) { glVertexAttrib3sv(index, v); }
 W64(opengl32, glVertexAttrib3svARB, void, GLuint index, const GLshort *v) { glVertexAttrib3svARB(index, v); }
-W64(opengl32, glVertexAttrib3svNV, void, GLuint index, GLshort *v) { glVertexAttrib3svNV(index, v); }
 W64(opengl32, glVertexAttrib4Nbv, void, GLuint index, const GLbyte *v) { glVertexAttrib4Nbv(index, v); }
 W64(opengl32, glVertexAttrib4NbvARB, void, GLuint index, const GLbyte *v) { glVertexAttrib4NbvARB(index, v); }
 W64(opengl32, glVertexAttrib4Niv, void, GLuint index, const GLint *v) { glVertexAttrib4Niv(index, v); }
@@ -1185,28 +1086,20 @@ W64(opengl32, glVertexAttrib4bv, void, GLuint index, const GLbyte *v) { glVertex
 W64(opengl32, glVertexAttrib4bvARB, void, GLuint index, const GLbyte *v) { glVertexAttrib4bvARB(index, v); }
 W64(opengl32, glVertexAttrib4d, void, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) { glVertexAttrib4d(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4dARB, void, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) { glVertexAttrib4dARB(index, x, y, z, w); }
-W64(opengl32, glVertexAttrib4dNV, void, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) { glVertexAttrib4dNV(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4dv, void, GLuint index, const GLdouble *v) { glVertexAttrib4dv(index, v); }
 W64(opengl32, glVertexAttrib4dvARB, void, GLuint index, const GLdouble *v) { glVertexAttrib4dvARB(index, v); }
-W64(opengl32, glVertexAttrib4dvNV, void, GLuint index, GLdouble *v) { glVertexAttrib4dvNV(index, v); }
 W64(opengl32, glVertexAttrib4f, void, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) { glVertexAttrib4f(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4fARB, void, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) { glVertexAttrib4fARB(index, x, y, z, w); }
-W64(opengl32, glVertexAttrib4fNV, void, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) { glVertexAttrib4fNV(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4fv, void, GLuint index, const GLfloat *v) { glVertexAttrib4fv(index, v); }
 W64(opengl32, glVertexAttrib4fvARB, void, GLuint index, const GLfloat *v) { glVertexAttrib4fvARB(index, v); }
-W64(opengl32, glVertexAttrib4fvNV, void, GLuint index, GLfloat *v) { glVertexAttrib4fvNV(index, v); }
 W64(opengl32, glVertexAttrib4iv, void, GLuint index, const GLint *v) { glVertexAttrib4iv(index, v); }
 W64(opengl32, glVertexAttrib4ivARB, void, GLuint index, const GLint *v) { glVertexAttrib4ivARB(index, v); }
 W64(opengl32, glVertexAttrib4s, void, GLuint index, GLshort x, GLshort y, GLshort z, GLshort w) { glVertexAttrib4s(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4sARB, void, GLuint index, GLshort x, GLshort y, GLshort z, GLshort w) { glVertexAttrib4sARB(index, x, y, z, w); }
-W64(opengl32, glVertexAttrib4sNV, void, GLuint index, GLshort x, GLshort y, GLshort z, GLshort w) { glVertexAttrib4sNV(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4sv, void, GLuint index, const GLshort *v) { glVertexAttrib4sv(index, v); }
 W64(opengl32, glVertexAttrib4svARB, void, GLuint index, const GLshort *v) { glVertexAttrib4svARB(index, v); }
-W64(opengl32, glVertexAttrib4svNV, void, GLuint index, GLshort *v) { glVertexAttrib4svNV(index, v); }
-W64(opengl32, glVertexAttrib4ubNV, void, GLuint index, GLubyte x, GLubyte y, GLubyte z, GLubyte w) { glVertexAttrib4ubNV(index, x, y, z, w); }
 W64(opengl32, glVertexAttrib4ubv, void, GLuint index, const GLubyte *v) { glVertexAttrib4ubv(index, v); }
 W64(opengl32, glVertexAttrib4ubvARB, void, GLuint index, const GLubyte *v) { glVertexAttrib4ubvARB(index, v); }
-W64(opengl32, glVertexAttrib4ubvNV, void, GLuint index, GLubyte *v) { glVertexAttrib4ubvNV(index, v); }
 W64(opengl32, glVertexAttrib4uiv, void, GLuint index, const GLuint *v) { glVertexAttrib4uiv(index, v); }
 W64(opengl32, glVertexAttrib4uivARB, void, GLuint index, const GLuint *v) { glVertexAttrib4uivARB(index, v); }
 W64(opengl32, glVertexAttrib4usv, void, GLuint index, const GLushort *v) { glVertexAttrib4usv(index, v); }
@@ -1274,23 +1167,8 @@ W64(opengl32, glVertexAttribP4ui, void, GLuint index, GLenum type, GLboolean nor
 W64(opengl32, glVertexAttribP4uiv, void, GLuint index, GLenum type, GLboolean normalized, const GLuint *value) { glVertexAttribP4uiv(index, type, normalized, value); }
 W64(opengl32, glVertexAttribPointer, void, GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const GLvoid *pointer) { glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
 W64(opengl32, glVertexAttribPointerARB, void, GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const GLvoid *pointer) { glVertexAttribPointerARB(index, size, type, normalized, stride, pointer); }
-W64(opengl32, glVertexAttribPointerNV, void, GLuint index, GLint size, GLenum type, GLsizei stride, const GLvoid *pointer) { glVertexAttribPointerNV(index, size, type, stride, pointer); }
-W64(opengl32, glVertexAttribs1dvNV, void, GLuint index, GLsizei n, GLdouble *v) { glVertexAttribs1dvNV(index, n, v); }
-W64(opengl32, glVertexAttribs1fvNV, void, GLuint index, GLsizei n, GLfloat *v) { glVertexAttribs1fvNV(index, n, v); }
-W64(opengl32, glVertexAttribs1svNV, void, GLuint index, GLsizei n, GLshort *v) { glVertexAttribs1svNV(index, n, v); }
-W64(opengl32, glVertexAttribs2dvNV, void, GLuint index, GLsizei n, GLdouble *v) { glVertexAttribs2dvNV(index, n, v); }
-W64(opengl32, glVertexAttribs2fvNV, void, GLuint index, GLsizei n, GLfloat *v) { glVertexAttribs2fvNV(index, n, v); }
-W64(opengl32, glVertexAttribs2svNV, void, GLuint index, GLsizei n, GLshort *v) { glVertexAttribs2svNV(index, n, v); }
-W64(opengl32, glVertexAttribs3dvNV, void, GLuint index, GLsizei n, GLdouble *v) { glVertexAttribs3dvNV(index, n, v); }
-W64(opengl32, glVertexAttribs3fvNV, void, GLuint index, GLsizei n, GLfloat *v) { glVertexAttribs3fvNV(index, n, v); }
-W64(opengl32, glVertexAttribs3svNV, void, GLuint index, GLsizei n, GLshort *v) { glVertexAttribs3svNV(index, n, v); }
-W64(opengl32, glVertexAttribs4dvNV, void, GLuint index, GLsizei n, GLdouble *v) { glVertexAttribs4dvNV(index, n, v); }
-W64(opengl32, glVertexAttribs4fvNV, void, GLuint index, GLsizei n, GLfloat *v) { glVertexAttribs4fvNV(index, n, v); }
-W64(opengl32, glVertexAttribs4svNV, void, GLuint index, GLsizei n, GLshort *v) { glVertexAttribs4svNV(index, n, v); }
-W64(opengl32, glVertexAttribs4ubvNV, void, GLuint index, GLsizei n, GLubyte *v) { glVertexAttribs4ubvNV(index, n, v); }
 W64(opengl32, glVertexBlendARB, void, GLint count) { glVertexBlendARB(count); }
 W64(opengl32, glVertexPointer, void, GLint size, GLenum type, GLsizei stride, const GLvoid *pointer) { glVertexPointer(size, type, stride, pointer); }
-W64(opengl32, glVertexPointerEXT, void, GLint p0, GLenum p1, GLsizei p2, GLsizei p3, const GLvoid *p4) { glVertexPointerEXT(p0, p1, p2, p3, p4); }
 W64(opengl32, glViewport, void, GLint x, GLint y, GLsizei width, GLsizei height) { glViewport(x, y, width, height); }
 W64(opengl32, glViewportArrayv, void, GLuint first, GLsizei count, const GLfloat *v) { glViewportArrayv(first, count, v); }
 W64(opengl32, glViewportIndexedf, void, GLuint index, GLfloat x, GLfloat y, GLfloat w, GLfloat h) { glViewportIndexedf(index, x, y, w, h); }
