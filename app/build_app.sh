@@ -7,7 +7,7 @@ cp "$H/app/convert.sh" "$H/app/ui.html" "$H/assets/daisy.icns" "$C/Resources/"
 rsync -aL --exclude __pycache__ --exclude '*.pyc' --exclude '.DS_Store' "$H/pe2mac" "$H/runtime" "$H/w64" "$H/m32" "$C/Resources/kit/"
 # only the tools a conversion uses (convert.sh and what they import); the developer's scripts stay in the repository
 mkdir -p "$C/Resources/kit/tools"
-for t in anticheat.py build.py build_dx11lib.py build_m32.py build_shaderlib.py daisy64.py dxone.py exeicon.py gsmerge.py inno.py intake.py known.json sendlogs.py shtool.c stagemerge.py winplug.py; do
+for t in anticheat.py build.py build_dx11lib.py build_m32.py build_shaderlib.py clickteam.py daisy64.py dxone.py exeicon.py gsmerge.py inno.py intake.py known.json sendlogs.py shtool.c stagemerge.py winplug.py; do
     cp "$H/tools/$t" "$C/Resources/kit/tools/" || { echo "missing tools/$t" >&2; exit 1; }
 done
 mkdir -p "$C/Resources/kit/tests/w64"; cp "$H/tests/d3d11/post.m" "$C/Resources/kit/tests/d3d11/"; cp "$H/tests/w64/exe_main.c" "$H/tests/w64/plug_main.c" "$C/Resources/kit/tests/w64/"   # a program's entry, a 64-bit plug-in's entry
@@ -23,7 +23,7 @@ T=$(mktemp -d /tmp/daisy-py.XXXXXX); printf 'import capstone, json, lzma, bz2, z
 for a in x86_64:x86_64 arm64:aarch64; do   # only what the tools import (pyslim.py), so none of Python's own extras ship
     p="$X/inst/cpython-3.12.14-macos-${a#*:}-none"; d="$C/Resources/py/${a%%:*}"; w=$(ls "$X/wheels/capstone-"*"${a%%:*}.whl")
     unzip -qo "$w" -d "$T/cs-${a%%:*}"
-    PYTHONPATH="$T/cs-${a%%:*}" arch -${a%%:*} "$p/bin/python3" -B "$H/app/pyslim.py" "$p" "$d" "$T/stub.py" "$H/tools/intake.py" "$H/tools/gsmerge.py" "$H/pe2mac/dxbc.py" "$H/tools/build_m32.py" "$H/pe2mac/macho32.py" "$H/tools/dxone.py" "$H/tools/inno.py" "$H/tools/build.py" "$H/pe2mac/rewrite.py" "$H/tools/daisy64.py" "$H/tools/build_dx11lib.py" "$H/tools/build_shaderlib.py" "$H/tools/anticheat.py" "$H/tools/sendlogs.py" >/dev/null
+    PYTHONPATH="$T/cs-${a%%:*}" arch -${a%%:*} "$p/bin/python3" -B "$H/app/pyslim.py" "$p" "$d" "$T/stub.py" "$H/tools/intake.py" "$H/tools/gsmerge.py" "$H/pe2mac/dxbc.py" "$H/tools/build_m32.py" "$H/pe2mac/macho32.py" "$H/tools/dxone.py" "$H/tools/inno.py" "$H/tools/build.py" "$H/pe2mac/rewrite.py" "$H/tools/daisy64.py" "$H/tools/build_dx11lib.py" "$H/tools/build_shaderlib.py" "$H/tools/anticheat.py" "$H/tools/sendlogs.py" "$H/tools/clickteam.py" >/dev/null
     rm -rf "$d/lib/python3.12/site-packages"; mkdir -p "$d/lib/python3.12/site-packages"; cp -R "$T/cs-${a%%:*}/capstone" "$d/lib/python3.12/site-packages/"
 done
 rm -rf "$T"
@@ -38,7 +38,7 @@ cat > "$C/Info.plist" <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>DAISY</string><key>CFBundleIdentifier</key><string>systems.nullmoth.daisy</string>
 <key>CFBundleName</key><string>DAISY</string><key>CFBundleDisplayName</key><string>DAISY</string><key>CFBundleIconFile</key><string>daisy</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.1</string><key>CFBundleVersion</key><string>2</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.1.1</string><key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSHumanReadableCopyright</key><string>NullMoth</string>
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Windows game</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>None</string><key>LSItemContentTypes</key><array><string>public.item</string><string>public.folder</string></array></dict></array>

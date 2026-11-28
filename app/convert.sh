@@ -286,8 +286,10 @@ MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAIS
        { print > lf; fflush(lf) }'
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
     mkdir -p "$B/data" "$B/o32"; echo "STAGE Copying game files"; rsync -a "${f%/}/" "$B/data/" || { echo "FAILED: could not copy the program files"; exit 1; }
+    # a Clickteam Fusion game's runtime and extensions are packed inside its program: out first, so they are rewritten too
+    "$PY" -I -B "$K/kit/tools/clickteam.py" "$B/data/$exe" "$B/data" >> "$B/build.log" 2>&1
     echo "PROGRESS 20"; echo "STAGE Rewriting $exe"
-    MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$f" "$B/o32" "$exe" --auto 2>&1 \
+    MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o32" "$exe" --auto 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'
     x=$(printf '%s' "${exe%.*}" | tr 'A-Z' 'a-z')

@@ -42,7 +42,7 @@ def files():
     out = []
     for p in [os.path.join(D, 'last-run.log'), os.path.join(D, 'work', 'intake.err')] + \
              sorted(glob.glob(os.path.join(D, 'work', '**', '*.log'), recursive=True))[:40] + \
-             sorted(glob.glob(os.path.join(HOME, 'Library/Logs/DAISY', '*.log')))[:40]:
+             sorted(glob.glob(os.path.join(HOME, 'Library/Logs/DAISY', '*.log')), key=os.path.getmtime, reverse=True)[:20]:
         if os.path.isfile(p): out.append((p, 'logs/' + os.path.relpath(p, HOME).replace('/', '_')))
     week = time.time() - 7 * 86400; crashes = []
     for p in glob.glob(os.path.join(HOME, 'Library/Logs/DiagnosticReports', '*.ips')):

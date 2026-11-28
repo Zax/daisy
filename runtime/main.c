@@ -4,6 +4,19 @@
 #include "pe2.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <libgen.h>
+/* A converted program opened from the Finder (its parent is launchd) has nowhere to print: its messages go to
+   ~/Library/Logs/DAISY/<program>.log, newest run only, where DAISY's Send logs button collects them. Started from a
+   terminal or by the converter's own checks, it prints as before. */
+static void daisy_log_to_file(const char *argv0) {
+    const char *h = getenv("HOME"); if (getppid() != 1 || isatty(2) || !h || !argv0) return;
+    char d[1024], p[1400], n[512]; snprintf(n, sizeof n, "%s", argv0); snprintf(d, sizeof d, "%s/Library/Logs", h); mkdir(d, 0755);
+    snprintf(d, sizeof d, "%s/Library/Logs/DAISY", h); mkdir(d, 0755); snprintf(p, sizeof p, "%s/%s.log", d, basename(n));
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd >= 0) { dup2(fd, 2); close(fd); }
+}
 extern const char *pe2_program_exe;            /* generated */
 void pe2_set_cmdline(const char *exe_win, int argc, char **argv);
 void pe2_set_cwd_win(const char *w);
@@ -26,6 +39,7 @@ static void *program(void *x) {
     start(g_argc, g_argv); fflush(0); exit(0);
 }
 int main(int argc, char **argv) {
+    daisy_log_to_file(argv[0]);
     g_argc = argc; g_argv = argv; g_ready = dispatch_semaphore_create(0);
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 20);
     if (pthread_create(&t, &at, program, 0)) { fprintf(stderr, "pe2: cannot start the program thread\n"); return 1; }
@@ -35,6 +49,7 @@ int main(int argc, char **argv) {
 }
 #else
 int main(int argc, char **argv) {
+    daisy_log_to_file(argv[0]);
     pe2_init(argc, argv);
     start(argc, argv);
     return 0;

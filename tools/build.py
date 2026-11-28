@@ -38,7 +38,10 @@ def auto_modules(gamedir, exe):
     running). Returns (needed, optional): a library that is only named may fail to rewrite without stopping the build."""
     sys.path.insert(0, HERE); from pe2mac.rewrite import PE
     import struct
-    idx = {f.lower(): os.path.join(gamedir, f) for f in os.listdir(gamedir) if f.lower().endswith(('.dll', '.exe'))}
+    # .mfx = a Clickteam Fusion extension, a DLL by another name (tools/clickteam.py takes them out of the program)
+    idx = {f.lower(): os.path.join(gamedir, f) for f in os.listdir(gamedir) if f.lower().endswith(('.dll', '.exe', '.mfx'))}
+    try: packed = [l.strip().lower() for l in open(os.path.join(gamedir, '.daisy-packed')) if l.strip()]
+    except OSError: packed = []
     def is32(p):
         b = open(p, 'rb').read(4096)
         try: return b[:2] == b'MZ' and struct.unpack_from('<H', b, struct.unpack_from('<I', b, 0x3c)[0] + 4)[0] == 0x14c
@@ -58,6 +61,8 @@ def auto_modules(gamedir, exe):
         for d in sorted(idx):
             if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and is32(idx[d]) and (d.encode() in raw or d.encode('utf-16le') in raw or d[:-4].encode() + b'\0' in raw):
                 seen.add(d); opt.append(d); q.append(d)
+    for d in packed:     # loaded by a path the program makes while running: named nowhere in its bytes
+        if d in idx and d not in seen and d.endswith(('.dll', '.mfx')) and is32(idx[d]): seen.add(d); opt.append(d)
     return need, opt
 
 def os_imports(paths):

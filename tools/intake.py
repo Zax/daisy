@@ -2,7 +2,7 @@
 """intake.py <installer, archive or folder> <output folder>: unpack a game the user owns and pick its program.
 Prints one JSON line: {folder, exe, bits, top, engine}. Folders may be a Steam download (steamapps/common/<game>)."""
 import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the folder the tools ran from
-import sys, os, subprocess, json, glob, struct, shutil
+import sys, os, re, subprocess, json, glob, struct, shutil
 src, out = sys.argv[1], sys.argv[2]; SKIP = ('unins', 'crash', 'redist', 'setup', 'vcredist', 'dxsetup', 'prereq', 'dotnet', 'launcher', 'config', 'updater', 'server', 'editor', 'helper', 'touchup', 'start_protected_game', 'easyanticheat', 'eac_', 'battleye', 'beservice', '_be.exe')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import anticheat
 def unpack(f, d, depth=0):
@@ -24,13 +24,19 @@ def pe(f):
         with open(f, 'rb') as h: b = h.read(4096)
         o = struct.unpack_from('<I', b, 60)[0]; return {0x8664: 64, 0x14c: 32}.get(struct.unpack_from('<H', b, o + 4)[0]) if b[:2] == b'MZ' and b[o:o+4] == b'PE\0\0' else None
     except Exception: return None
+# a game's own tools, shipped beside it (Valve's map compilers outweigh portal2.exe and were picked as the game)
+TOOLS = {'vbsp', 'vvis', 'vrad', 'hlmv', 'hammer', 'hammerplusplus', 'studiomdl', 'vtex', 'vpk', 'bspzip', 'captioncompiler',
+         'shadercompile', 'height2normal', 'motionmapper', 'qc_eyes', 'dmxconvert', 'dmxedit', 'glview', 'demoinfo', 'vbspinfo',
+         'mksheet', 'normal2ssbump', 'splitskybox', 'vtf2tga', 'tgadiff', 'vice', 'unrealcef', 'crashreportclient', 'ue4prereqsetup_x64'}
+def norm(s): return re.sub(r'[^a-z0-9]', '', s.lower())
 def exes(d):
-    r = []
+    r = []; root = norm(os.path.basename(os.path.normpath(d)))
     for g in glob.glob(d + '/**/*.exe', recursive=True):
         n = os.path.basename(g).lower(); b = pe(g)
-        if not b or any(k in n for k in SKIP): continue
+        if not b or any(k in n for k in SKIP) or n[:-4] in TOOLS: continue
         s = os.path.getsize(g); q = os.path.dirname(g); dat = glob.glob(glob.escape(g[:-4]) + '_Data')
-        r.append((s + (1 << 40 if dat or 'shipping' in n else 0) + (b == 64) * (1 << 20), g, b))
+        # the program named after the game's folder is the game, even when a tool beside it is bigger
+        r.append((s + (1 << 40 if dat or 'shipping' in n else 0) + (1 << 41 if root and norm(n[:-4]) == root else 0) + (b == 64) * (1 << 20), g, b))
     return sorted(r, reverse=True)
 def sections(f):
     try:
