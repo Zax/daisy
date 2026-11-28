@@ -62,6 +62,7 @@ static NSString *js(NSString *s) {   // a JSON string literal
         [self run:@[@"--install-tools"] line:^(NSString *l) {} then:^(int rc) {}];
         [self.poll invalidate]; __weak App *me = self;
         self.poll = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *t) { if (!me.task.running) [me check]; }]; }
+    else if ([cmd isEqual:@"sendlogs"] && !self.converting) [self sendLogs:m.body[@"notes"] contact:m.body[@"contact"]];
     else if ([cmd isEqual:@"reveal"] && self.done) [[NSWorkspace sharedWorkspace] selectFile:self.done inFileViewerRootedAtPath:@""];
 }
 - (void)webView:(WKWebView *)v decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))h {
@@ -103,6 +104,18 @@ static NSString *js(NSString *s) {   // a JSON string literal
                                 : [@"Conversion failed: " stringByAppendingString:fail ?: @"the converter stopped unexpectedly"];
         [me call:[NSString stringWithFormat:@"daisy.finish(%@,%@)", me.done ? @"true" : @"false", js(msg)]];
     }];
+}
+// The Send logs button: the converter zips DAISY's own logs (names and home folder taken out) and uploads them.
+- (void)sendLogs:(id)notes contact:(id)contact {
+    NSString *v = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    __block NSString *res = nil; __weak App *me = self;
+    [self run:@[@"--send-logs", v, [notes isKindOfClass:NSString.class] ? notes : @"", [contact isKindOfClass:NSString.class] ? contact : @""]
+         line:^(NSString *l) { if ([l hasPrefix:@"SENT "] || [l hasPrefix:@"SAVED "] || [l hasPrefix:@"FAILED: "]) res = l; }
+         then:^(int rc) {
+        NSString *kind = [res hasPrefix:@"SENT "] ? @"sent" : [res hasPrefix:@"SAVED "] ? @"saved" : @"failed";
+        NSString *text = [res hasPrefix:@"SENT "] ? [res substringFromIndex:5] : [res hasPrefix:@"SAVED "] ? [res substringFromIndex:6]
+                       : res ? [res substringFromIndex:8] : @"the log tool stopped unexpectedly";
+        [me call:[NSString stringWithFormat:@"daisy.logsDone(%@,%@)", js(kind), js([text stringByAbbreviatingWithTildeInPath])]]; }];
 }
 // Runs convert.sh; each output line goes to `line` on the main thread, then `fin` with the exit code.
 - (void)run:(NSArray *)args line:(void (^)(NSString *))line then:(void (^)(int))fin {

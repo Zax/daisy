@@ -17,6 +17,7 @@ button{font:inherit;cursor:pointer}.choose{margin-top:18px;border:0;border-radiu
 .prog{display:none;margin-top:23px}.prog .row{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;color:var(--muted);margin-bottom:9px}.prog .pct{font-variant-numeric:tabular-nums;color:var(--text);font-weight:700;font-size:13px}
 .bar{height:8px;border-radius:99px;background:#232a4b;overflow:hidden}.fill{height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#c7baff,#eeeaff);transition:width .4s ease}.prog.ok .fill{background:linear-gradient(90deg,#e7b84e,var(--gold))}
 .msg{display:none;text-align:center;margin-top:15px;font-size:12.5px;line-height:1.55;color:var(--muted)}.msg.err{color:#f3a7b8}.msg.ok{color:var(--text)}
+.logs{margin-top:30px;text-align:center;font-size:12px;color:var(--muted)}.logs>button{border:0;background:none;color:#b4b1d4;text-decoration:underline;font-size:12px;padding:4px}.logpanel{display:none;margin-top:12px;padding:16px;border:1px solid var(--line);border-radius:14px;background:#161c36;text-align:left;line-height:1.5}.logpanel textarea,.logpanel input{width:100%;margin-top:8px;padding:9px 11px;border-radius:9px;border:1px solid #3a4270;background:#0f1428;color:var(--text);font:inherit;font-size:12.5px;-webkit-user-select:text;user-select:text}.logpanel textarea{height:64px;resize:vertical}.logpanel .send{margin-top:12px;width:100%;border:0;border-radius:9px;padding:10px;background:#eeeaff;color:#19162d;font-weight:700;font-size:13px}.logpanel .send:disabled{opacity:.4;cursor:default}.logres{margin-top:10px;font-size:12.5px;color:var(--text);-webkit-user-select:text;user-select:text}.logres.err{color:#f3a7b8}
 @media(max-width:480px){body{padding:44px 16px 24px}.top{margin-bottom:44px}.drop{min-height:200px}}
 </style>
 </head>
@@ -39,6 +40,8 @@ button{font:inherit;cursor:pointer}.choose{margin-top:18px;border:0;border-radiu
 <button class="convert" id="convert" disabled>Convert to Mac <span aria-hidden="true">→</span></button>
 <div class="prog" id="prog"><div class="row"><span id="stage">Preparing</span><span class="pct" id="pct">0%</span></div><div class="bar"><div class="fill" id="fill"></div></div></div>
 <div class="msg" id="msg"></div>
+<div class="logs"><button type="button" id="logsBtn">Something went wrong? Send logs to NullMoth</button>
+<div class="logpanel" id="logPanel">Sends DAISY's own logs: the last conversion, the converter's build logs, converted plug-ins' logs, crash reports of converted apps from the last 7 days, and your Mac's model and macOS version. Your user name, home folder and computer name are removed first. Nothing else on your Mac is read.<textarea id="logNotes" maxlength="4000" placeholder="What did you convert, and what happened? (optional)"></textarea><input id="logContact" maxlength="200" placeholder="Discord name, so we can reply (optional)"><button class="send" type="button" id="logSend">Send logs</button><div class="logres" id="logRes"></div></div></div>
 </main>
 <script>
 (()=>{const $=id=>document.getElementById(id);const drop=$('drop'),row=$('fileRow'),convert=$('convert'),prog=$('prog'),msg=$('msg');
@@ -53,6 +56,7 @@ window.daisy={
  chosen(name,sz,kind){if(state==='busy')return;picked=true;doneShown=false;$('fileName').textContent=name;$('fileSize').textContent=sz;$('kind').textContent=kind;row.style.display='flex';prog.style.display='none';if(state==='ready')say('');$('dropTitle').textContent='Game selected';$('dropHint').textContent='Drop another to replace it';paint()},
  stage(t){$('stage').textContent=t},
  progress(n){n=Math.max(0,Math.min(100,n|0));$('fill').style.width=n+'%';$('pct').textContent=n+'%'},
+ logsDone(kind,text){const r=$('logRes');$('logSend').disabled=false;$('logSend').textContent='Send logs';if(kind==='sent'){r.className='logres';r.textContent='Sent. Your report ID is '+text+'. Post it in #daisy on the NullMoth Discord so we can find it.'}else if(kind==='saved'){r.className='logres err';r.textContent='Could not reach NullMoth, so the logs were saved instead: '+text+'. You can attach that file in #daisy.'}else{r.className='logres err';r.textContent=text}},
  finish(ok,text){state='ready';doneShown=ok;paint();prog.classList.toggle('ok',ok);if(ok){daisy.progress(100);$('stage').textContent='Done';say(text,'ok');const b=document.createElement('button');b.className='choose';b.textContent='Show in Finder';b.onclick=()=>post({cmd:'reveal'});msg.appendChild(document.createElement('br'));msg.appendChild(b)}else{prog.style.display='none';say(text,'err')}show(msg)}
 };
 const show=el=>requestAnimationFrame(()=>el.scrollIntoView({behavior:'smooth',block:'end'}));   // keep the bar and the result in view
@@ -63,6 +67,8 @@ document.addEventListener('dragleave',()=>drop.classList.remove('over'));
 convert.addEventListener('click',()=>{if(convert.disabled)return;
  if(state==='needtools'){state='installing';paint();say('Follow Apple’s installer window. DAISY continues when it finishes.');post({cmd:'tools'});return}
  state='busy';doneShown=false;paint();say('');prog.classList.remove('ok');prog.style.display='block';daisy.stage('Preparing');daisy.progress(0);show(prog);post({cmd:'convert'})});
+$('logsBtn').addEventListener('click',()=>{const p=$('logPanel');p.style.display=p.style.display==='block'?'none':'block';if(p.style.display==='block')show(p)});
+$('logSend').addEventListener('click',()=>{if(state==='busy'){$('logRes').className='logres err';$('logRes').textContent='Wait for the conversion to finish first.';return}$('logSend').disabled=true;$('logSend').textContent='Sending…';$('logRes').textContent='';post({cmd:'sendlogs',notes:$('logNotes').value,contact:$('logContact').value})});
 paint();post({cmd:'loaded'});
 })();
 </script>

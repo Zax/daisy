@@ -1,5 +1,5 @@
 #!/bin/bash
-# convert.sh <Windows game folder, installer or archive | old 32-bit Mac .app or .dmg>   |   --check   |   --install-tools
+# convert.sh <Windows game folder, installer or archive | old 32-bit Mac .app or .dmg>   |   --check   |   --install-tools   |   --send-logs
 # What DAISY.app runs: unpack the game (intake.py), rewrite and build it for the Mac (daisy64.py, on this Mac),
 # and install <title>.app in /Applications (~/Applications when that is not writable), its files in
 # ~/Library/Application Support/DAISY/Games/<title>.
@@ -26,6 +26,7 @@ check() {
 }
 [ "$1" = --check ] && { check; exit $?; }
 [ "$1" = --install-tools ] && { xcode-select --install >/dev/null 2>&1; exit 0; }   # Apple's own installer dialog
+[ "$1" = --send-logs ] && { "$PY" -I -B "$R/kit/tools/sendlogs.py" "$2" "$3" "$4"; exit $?; }   # the Send logs button: <version> <notes> <contact>
 [ -e "$1" ] || { echo "FAILED: nothing at $1"; exit 1; }
 check >/dev/null || { echo "FAILED: Apple's developer tools are not installed yet"; exit 1; }
 
@@ -246,7 +247,7 @@ if [ -d "$W/game" ]; then
     fi
 fi
 # intake says why it stopped (a lone program in Downloads, a DRM-locked program, nothing to unpack); else the general reason
-[ $rc = 0 ] && [ -n "$j" ] || { why=$(tail -1 "$W/intake.err" 2>/dev/null); echo "FAILED: ${why:-could not unpack or find the game's program}"; exit 1; }
+[ $rc = 0 ] && [ -n "$j" ] || { why=$(tail -1 "$W/intake.err" 2>/dev/null); [ -n "$why" ] || why="could not unpack or find the game's program"; echo "FAILED: $why"; exit 1; }
 f=$(get folder); exe=$(get exe); bits=$(get bits); top=$(get top); [ -n "$top" ] || top="$f"
 # A dropped folder is the game's whole folder even when its program sits in a sub-folder (files beside that
 # sub-folder belong to the game too); an unpacked archive or installer likewise.
