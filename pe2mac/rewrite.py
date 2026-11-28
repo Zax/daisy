@@ -139,6 +139,10 @@ class PE:
         end = rva + n * es
         return (self.u16(end) == 0) if es == 2 else (self.off(end) is not None and self.b[self.off(end)] == 0)
 
+    def exec_ranges(self):
+        """(rva, size) of each executable section's bytes in the file"""
+        return [(va, min(vs or rs, rs)) for _, va, vs, rs, _, ch in self.sections if ch & 0x20000000 and rs]
+
     def is_exec(self, rva):
         return any(va <= rva < va + max(vs, rs) and ch & 0x20000000 for _, va, vs, rs, _, ch in self.sections)
 
@@ -261,6 +265,33 @@ class Rewriter:
             for k in range(1, insn.size):
                 self.covered[rva + k] = rva
 
+    def prologue_scan(self):
+        """Functions only reached through an address the program computes (no relocation names them, no call reaches
+        them): a Clickteam Fusion runtime jumped to one and stopped. A compiler's function start right after the
+        padding or the return that ends the function before it is taken as a function, if the strict decode accepts it."""
+        pe, b = self.pe, self.pe.b
+        heads = (b'\x55\x8b\xec', b'\x8b\xff\x55\x8b\xec', b'\x55\x89\xe5')
+        found = 0
+        for sec_rva, sec_size in pe.exec_ranges():
+            o0 = pe.off(sec_rva)
+            if o0 is None: continue
+            for h in heads:
+                i = b.find(h, o0, o0 + sec_size)
+                while i >= 0:
+                    c = sec_rva + (i - o0)
+                    prev = b[i - 1] if i else 0
+                    after_ret = i >= 1 and prev == 0xc3 or i >= 3 and b[i - 3] == 0xc2
+                    if (prev in (0xcc, 0x90) or after_ret) and c not in self.insns and c not in self.data_targets and not pe.is_string_literal(c):
+                        self.why = ''
+                        new = self.decode_from(c, speculative=True)
+                        if new is not None: self.commit(new); self.entries.add(c); found += 1
+                    i = b.find(h, i + 1, o0 + sec_size)
+        while self.pending_calls:
+            todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
+            for c in todo:
+                self.commit(self.decode_from(c)); self.entries.add(c)
+        self.prologues_found = found
+
     def discover(self):
         pe = self.pe
         seeds = [pe.entry_rva] + list(pe.exports.values())
@@ -347,6 +378,7 @@ class Rewriter:
             todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
             for c in todo:
                 self.commit(self.decode_from(c)); self.entries.add(c)
+        self.prologue_scan()
         # an address the code reads or writes as memory ([X], [X + reg*4]) is data, even where its bytes were also
         # decoded as instructions (a constant set or table in the code section); pointers to it stay original
         for r, ins in self.insns.items():

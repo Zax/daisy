@@ -81,7 +81,10 @@ NATIVE(kernel32, GetFullPathNameW, 4) {
 }
 NATIVE(kernel32, GetSystemDirectoryA, 2) { const char *s = "C:\\WINDOWS\\system32"; if (a[1] <= strlen(s)) return strlen(s) + 1; strcpy(P(a[0]), s); return strlen(s); }
 NATIVE(kernel32, GetWindowsDirectoryA, 2) { const char *s = "C:\\WINDOWS"; if (a[1] <= strlen(s)) return strlen(s) + 1; strcpy(P(a[0]), s); return strlen(s); }
-NATIVE(kernel32, GetTempPathA, 2) { const char *s = "C:\\TEMP\\"; if (a[0] <= strlen(s)) return strlen(s) + 1; strcpy(P(a[1]), s); return strlen(s); }
+/* The temporary folder a program is told about must exist: a Clickteam Fusion game unpacks its runtime there at
+   start and quits without a word when it cannot (C:\TEMP maps into the game's own folder, made on first use). */
+void pe2_temp_ready(void) { static int done; if (done) return; char *h = win2host("C:\\TEMP"); if (h) { mkdir(h, 0755); free(h); } done = 1; }
+NATIVE(kernel32, GetTempPathA, 2) { pe2_temp_ready(); const char *s = "C:\\TEMP\\"; if (a[0] <= strlen(s)) return strlen(s) + 1; strcpy(P(a[1]), s); return strlen(s); }
 
 /* --- create / open --- */
 static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint32_t flags) {

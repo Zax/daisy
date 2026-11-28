@@ -646,7 +646,8 @@ NATIVE(kernel32, GetEnvironmentVariableW, 3) {
     if (a[2] <= k) { free(w); return k + 1; }
     memcpy(P(a[1]), w, 2 * k); ((uint16_t *)P(a[1]))[k] = 0; free(w); return k;
 }
-NATIVE(kernel32, GetTempPathW, 2) { return wcopy_ret("C:\\TEMP\\", a[1], a[0]); }
+void pe2_temp_ready(void);
+NATIVE(kernel32, GetTempPathW, 2) { pe2_temp_ready(); return wcopy_ret("C:\\TEMP\\", a[1], a[0]); }
 NATIVE(kernel32, GetLogicalDriveStringsW, 2) { if (a[0] < 5) return 4; uint16_t *o = P(a[1]); o[0] = 'C'; o[1] = ':'; o[2] = '\\'; o[3] = 0; o[4] = 0; return 4; }
 NATIVE(kernel32, QueryDosDeviceW, 3) { set_last_error(2); return 0; }
 NATIVE(kernel32, SetHandleInformation, 3) { return 1; }
