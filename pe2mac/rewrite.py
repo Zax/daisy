@@ -126,10 +126,13 @@ class PE:
             # a plain C string constant (PAnsiChar / PWideChar literal), 4-aligned, printable, NUL-terminated
             k = 0
             while o + k < len(self.b) and 0x20 <= self.b[o + k] < 0x7f and k < 4096: k += 1
-            if k >= 4 and o + k < len(self.b) and self.b[o + k] == 0: return True
+            # a relocated address inside the span is an instruction operand, never text: MSVC's tiny startup routines
+            # (push offset x / call atexit / pop / ret) read as "hp)H\0" and were skipped, so a Clickteam Fusion game
+            # jumped to its own unrewritten initializer and stopped
+            if k >= 4 and o + k < len(self.b) and self.b[o + k] == 0 and not any(rva + j in self.relocs for j in range(k)): return True
             k = 0
             while o + 2 * k + 1 < len(self.b) and 0x20 <= self.b[o + 2 * k] < 0x7f and self.b[o + 2 * k + 1] == 0 and k < 4096: k += 1
-            if k >= 3 and o + 2 * k + 1 < len(self.b) and self.b[o + 2 * k] == 0 and self.b[o + 2 * k + 1] == 0: return True
+            if k >= 3 and o + 2 * k + 1 < len(self.b) and self.b[o + 2 * k] == 0 and self.b[o + 2 * k + 1] == 0 and not any(rva + j in self.relocs for j in range(2 * k)): return True
         if self.u32(rva - 8) != 0xffffffff: return False
         n, es = self.u32(rva - 4), self.u16(rva - 10)
         if n is None or es not in (1, 2) or not 0 < n < 0x100000: return False
