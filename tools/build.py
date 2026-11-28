@@ -7,9 +7,28 @@ from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = ['clang', '-target', 'x86_64-apple-macos13']
 
+import functools
+
+
+@functools.lru_cache(maxsize=8)
+def lib_index(gamedir):
+    """the program's libraries by file name: its own folder first, then folders below it (a Source engine game keeps
+    launcher.dll, engine.dll and the rest in bin\\ and its game code in <mod>\\bin\\, and loads them by path; the
+    runtime finds a converted library by its file name). The nearest copy of a name wins."""
+    idx = {}
+    for root, dirs, files in os.walk(gamedir):
+        depth = os.path.relpath(root, gamedir).count(os.sep) + (root != gamedir)
+        if depth >= 3: dirs[:] = []; continue
+        dirs[:] = sorted(d for d in dirs if d.lower() not in ('x64', 'linux64', 'osx64', '_commonredist', 'redist', 'sdk'))
+        for f in sorted(files):
+            if f.lower().endswith(('.dll', '.exe', '.mfx')) and (f.lower() not in idx or idx[f.lower()][0] > depth):
+                idx[f.lower()] = (depth, os.path.join(root, f))
+    return {k: v[1] for k, v in idx.items()}
+
+
 def find(gamedir, name):
-    for f in os.listdir(gamedir):
-        if f.lower() == name.lower(): return os.path.join(gamedir, f)
+    p = lib_index(gamedir).get(name.lower())
+    if p: return p
     raise SystemExit(f'{name} not in {gamedir}')
 
 def prefix(name): return 'm_' + re.sub(r'[^a-z0-9]', '_', name.lower())
@@ -39,7 +58,7 @@ def auto_modules(gamedir, exe):
     sys.path.insert(0, HERE); from pe2mac.rewrite import PE
     import struct
     # .mfx = a Clickteam Fusion extension, a DLL by another name (tools/clickteam.py takes them out of the program)
-    idx = {f.lower(): os.path.join(gamedir, f) for f in os.listdir(gamedir) if f.lower().endswith(('.dll', '.exe', '.mfx'))}
+    idx = lib_index(gamedir)
     try: packed = [l.strip().lower() for l in open(os.path.join(gamedir, '.daisy-packed')) if l.strip()]
     except OSError: packed = []
     def is32(p):
