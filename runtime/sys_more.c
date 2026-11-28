@@ -832,3 +832,23 @@ NATIVE(kernel32, WritePrivateProfileStringW, 4) {
     if (ok) ok = rename(tmp, h) == 0; if (!ok) host_errno_to_win();
     free(out); free(h); free(sec); free(key); free(val); free(fn); return ok;
 }
+
+/* The ANSI form: the same check on the wide layout (the service-pack string is 128 bytes here, 256 there) */
+NATIVE(kernel32, VerifyVersionInfoA, 4) {
+    static uint8_t *w; if (!w) w = lo_alloc(284, 1);
+    const uint8_t *s = P(a[0]); memset(w, 0, 284); memcpy(w, s, 20); memcpy(w + 276, s + 148, 8); uint32_t sz = 284; memcpy(w, &sz, 4);
+    uint32_t b[4] = {A32(w), a[1], a[2], a[3]}; return pe2_native_fn("kernel32.dll", "VerifyVersionInfoW")(b);
+}
+/* Thread contexts: debugger-style register access. Programs use it for hardware breakpoints and stack sampling;
+   the context reads as empty and setting one changes nothing. */
+NATIVE(kernel32, GetThreadContext, 2) { uint8_t *c = P(a[1]); uint32_t fl; memcpy(&fl, c, 4); memset(c + 4, 0, 712); return 1; }
+NATIVE(kernel32, SetThreadContext, 2) { return 1; }
+NATIVE(kernel32, OpenThread, 3) { return 0xfffffffeu; }       /* the calling thread's pseudo handle */
+NATIVE(kernel32, DeviceIoControl, 8) { if (a[6]) *(uint32_t *)P(a[6]) = 0; set_last_error(1); return 0; }   /* no device drivers */
+NATIVE(kernel32, OpenEventA, 3) { set_last_error(2); return 0; }
+NATIVE(kernel32, OpenEventW, 3) { set_last_error(2); return 0; }
+NATIVE(kernel32, SetDefaultDllDirectories, 1) { return 1; }
+NATIVE(kernel32, GetUserDefaultLocaleName, 2) {
+    static const char s[] = "en-US"; uint16_t *o = P(a[0]); if (!o || a[1] < 6) { set_last_error(122); return 0; }
+    for (int i = 0; i < 6; i++) o[i] = (uint8_t)s[i]; return 6;
+}

@@ -411,3 +411,16 @@ NATIVE(psapi, GetPerformanceInfo, 2) {
 }
 NATIVE(psapi, GetModuleBaseNameA, 4) { const char *n = pe2_module_name(a[1] ? a[1] : 0x400000); if (!n) n = pe2_program_exe; snprintf(P(a[2]), a[3], "%s", n); return strlen(P(a[2])); }
 NATIVE(psapi, GetModuleFileNameExA, 4) { snprintf(P(a[2]), a[3], "%s\\%s", pe2_gamedir_win, pe2_program_exe); return strlen(P(a[2])); }
+/* File info for the shell: no icons; the display name is the file's own name */
+static uint32_t shfi(uint32_t path, uint32_t out, uint32_t cb, uint32_t fl, int wide) {
+    if (!out) return path ? 1 : 0; memset(P(out), 0, cb);
+    if (path && !(fl & 8)) {
+        char n[260]; if (wide) { const uint16_t *s = P(path); int i = 0; for (; s[i] && i < 259; i++) n[i] = (char)s[i]; n[i] = 0; } else snprintf(n, sizeof n, "%s", (const char *)P(path));
+        const char *b = n; for (const char *p = n; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+        if (wide) { uint16_t *d = (uint16_t *)((uint8_t *)P(out) + 12); for (int i = 0; b[i] && i < 259; i++) d[i] = (uint8_t)b[i]; }
+        else snprintf((char *)P(out) + 12, 260, "%s", b);
+    }
+    return 1;
+}
+NATIVE(shell32, SHGetFileInfoW, 5) { return shfi(a[0], a[2], a[3], a[4], 1); }
+NATIVE(shell32, SHGetFileInfoA, 5) { return shfi(a[0], a[2], a[3], a[4], 0); }
