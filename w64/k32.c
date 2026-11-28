@@ -144,9 +144,37 @@ K(GetEnvironmentVariableA, uint32_t, const char *n, char *b, uint32_t c) { const
 K(OutputDebugStringA, void, const char *s) { fprintf(stderr, "%s", s); }
 K(GetVersion, uint32_t, void) { return 0x4a61000a; }
 K(lstrcmpiA, int, const char *a, const char *b) { return strcasecmp(a, b); }
-W64(advapi32, RegOpenKeyExA, int, void *k, const char *s, uint32_t o, uint32_t a, void **h) { return 2; }
-W64(advapi32, RegOpenKeyExW, int, void *k, const void *s, uint32_t o, uint32_t a, void **h) { return 2; }
+/* There is no registry, except the values Steam sets on Windows, which the Steam bridge (steam64.m) gives when a
+   game has it; these weak definitions answer "missing" for every other program. */
+__attribute__((weak)) int w64_steam_regkey(const char *k) { return 0; }
+__attribute__((weak)) int w64_steam_regval(int key, const char *name, uint32_t *type, uint8_t *buf, uint32_t *len) { return 2; }
+#define ST_KEY0 0x5700   /* handles: ST_KEY0 + 1 = Software\Valve\Steam, + 2 = its ActiveProcess */
+static int reg_open(void *k, const char *s, void **h) {
+    char p[300]; uintptr_t kk = (uintptr_t)k;
+    if (kk == ST_KEY0 + 1) snprintf(p, sizeof p, "software\\valve\\steam\\%s", s ? s : ""); else snprintf(p, sizeof p, "%s", s ? s : "");
+    size_t n = strlen(p); while (n && p[n - 1] == '\\') p[--n] = 0;
+    int r = (kk == ST_KEY0 + 1 && (!s || !*s)) ? 1 : w64_steam_regkey(p);
+    if (!r) return 2;
+    if (h) *h = (void *)(uintptr_t)(ST_KEY0 + r); return 0;
+}
+W64(advapi32, RegOpenKeyExA, int, void *k, const char *s, uint32_t o, uint32_t a, void **h) { return reg_open(k, s, h); }
+W64(advapi32, RegOpenKeyExW, int, void *k, const uint16_t *s, uint32_t o, uint32_t a, void **h) { char b[300]; int i = 0; for (; s && s[i] && i < 299; i++) b[i] = (char)s[i]; b[i] = 0; return reg_open(k, b, h); }
+W64(advapi32, RegOpenKeyA, int, void *k, const char *s, void **h) { return reg_open(k, s, h); }
 W64(advapi32, RegCloseKey, int, void *k) { return 0; }
+W64(advapi32, RegQueryValueExA, int, void *k, const char *n, void *r, uint32_t *t, uint8_t *d, uint32_t *s) {
+    uintptr_t kk = (uintptr_t)k; if (kk != ST_KEY0 + 1 && kk != ST_KEY0 + 2) return 2;
+    return w64_steam_regval((int)(kk - ST_KEY0), n, t, d, s);
+}
+W64(advapi32, RegQueryValueExW, int, void *k, const uint16_t *n, void *r, uint32_t *t, uint8_t *d, uint32_t *s) {
+    uintptr_t kk = (uintptr_t)k; if (kk != ST_KEY0 + 1 && kk != ST_KEY0 + 2) return 2;
+    char nb[64]; int i = 0; for (; n && n[i] && i < 63; i++) nb[i] = (char)n[i]; nb[i] = 0;
+    uint8_t v[600]; uint32_t ty = 0, len = sizeof v; int e = w64_steam_regval((int)(kk - ST_KEY0), nb, &ty, v, &len); if (e) return e;
+    uint32_t need = ty == 1 ? 2 * len : len;            /* REG_SZ is given back in UTF-16 */
+    if (t) *t = ty; if (!s) return 0;
+    if (d && *s < need) { *s = need; return 234; }
+    if (d) { if (ty == 1) for (uint32_t j = 0; j < len; j++) ((uint16_t *)d)[j] = v[j]; else memcpy(d, v, len); }
+    *s = need; return 0;
+}
 K(GetFullPathNameA, uint32_t, const char *n, uint32_t c, char *b, char **fp) { char t[1100]; int k = w64_fullpath(n, t, 1100); if (!b || c <= (uint32_t)k) return k + 1; strcpy(b, t); if (fp) { char *r = strrchr(b, '\\'); *fp = r ? r + 1 : b; } return k; }
 K(LCMapStringW, int, uint32_t l, uint32_t f, const uint16_t *s, int n, uint16_t *o, int c) { if (n < 0) { n = 0; while (s[n]) n++; n++; } if (!c) return n; if (c < n) { err(122); return 0; } for (int i = 0; i < n && i < c; i++) o[i] = s[i] < 128 ? (f & 0x100 ? tolower(s[i]) : f & 0x200 ? toupper(s[i]) : s[i]) : s[i]; return n; }
 /* files: C:\daisy is the program's folder (W64_ROOT, default the current directory); handles are 0x100 + descriptor */
@@ -483,5 +511,5 @@ K(CreateFile2, uint64_t, const uint16_t *n, uint32_t a, uint32_t s, uint32_t d, 
 K(GetFileAttributesExA, int, const char *n, int l, uint8_t *o) { uint16_t w[1024]; w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)n, -1, w, 1024); return w_KERNEL32_GetFileAttributesExW(w, l, o); }
 K(PeekNamedPipe, int, void *h, void *b, uint32_t n, uint32_t *r, uint32_t *a, uint32_t *l) { if (a) *a = 0; return 1; }
 K(CreateProcessW, int, void *a, void *b, void *c, void *d, int e, uint32_t f, void *g, void *h, void *i, void *j) { err(50); return 0; }
-K(OpenProcess, void *, uint32_t a, int i, uint32_t p) { err(5); return 0; }
+K(OpenProcess, void *, uint32_t a, int i, uint32_t p) { if (p == (uint32_t)getpid()) return (void *)-1; err(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
 K(ReadConsoleW, int, void *h, uint16_t *o, uint32_t n, uint32_t *r, void *c) { char b[512]; if (!fgets(b, n < 512 ? n : 512, stdin)) { *r = 0; return 1; } int k = 0; for (; b[k]; k++) o[k] = (uint8_t)b[k]; *r = k; return 1; }

@@ -149,7 +149,10 @@ class PE:
     def code_bytes(self, rva):
         for _, va, vs, rs, rp, ch in self.sections:
             if va <= rva < va + rs and ch & 0x20000000:
-                return self.b[rp + (rva - va):rp + rs], va + rs
+                # a view, not a copy: copying the rest of the section for every instruction made a 16 MB program
+                # take hours (quadratic)
+                if getattr(self, '_mv', None) is None: self._mv = memoryview(self.b)
+                return self._mv[rp + (rva - va):rp + rs], va + rs
         return None, None
 
     def _relocs(self):
@@ -219,7 +222,7 @@ class Rewriter:
                         self.why = 'out-of-code'; return None
                     self.problems['branch-out-of-code'].append(rva)
                     break
-                insn = next(self.cs.disasm(code[:16], pe.base + rva, 1), None)
+                insn = next(self.cs.disasm(bytes(code[:16]), pe.base + rva, 1), None)
                 if insn is None:
                     if speculative:
                         self.why = 'undecodable'; return None

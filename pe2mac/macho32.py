@@ -228,7 +228,8 @@ class MachO:
     def code_bytes(self, rva):
         for _, va, vs, rs, rp, ch in self.sections:
             if va <= rva < va + rs and ch:
-                return self.b[rp + (rva - va):rp + rs], va + rs
+                if getattr(self, '_mv', None) is None: self._mv = memoryview(self.b)   # a view, not a copy (rewrite.py)
+                return self._mv[rp + (rva - va):rp + rs], va + rs
         return None, None
 
     def text_range(self):

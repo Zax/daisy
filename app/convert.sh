@@ -254,6 +254,12 @@ f=$(get folder); exe=$(get exe); bits=$(get bits); top=$(get top); [ -n "$top" ]
 whole="$1"; [ -d "$1" ] || whole="$W/game"; whole=$(cd "$whole" 2>/dev/null && pwd -P); ff=$(cd "$f" 2>/dev/null && pwd -P)
 case "$ff/" in "$whole"/*) [ "$bits" = 64 ] && top="$whole";; esac
 [ -n "$exe" ] || { echo "FAILED: no Windows program found"; exit 1; }
+# a Steam download: the game's app id beside its program (steam_appid.txt), so the Steam bridge can tell Steam for Mac
+# which game this is, as Steam's own SDK has a developer do on Windows
+if ls "$f"/[sS]team_api*.dll >/dev/null 2>&1 && [ ! -f "$f/steam_appid.txt" ]; then
+    aid=$("$PY" -I -B "$K/kit/tools/steam_appid.py" "$f" "$top" 2>/dev/null)
+    [ -n "$aid" ] && printf '%s\n' "$aid" > "$f/steam_appid.txt" 2>/dev/null
+fi
 [ "$bits" = 64 ] || [ "$bits" = 32 ] || { echo "FAILED: $exe is not a 32-bit or 64-bit Windows program"; exit 1; }
 echo "PROGRESS 12"
 

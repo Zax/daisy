@@ -53,7 +53,7 @@ def auto_modules(gamedir, exe):
             if not nm: break
             out.append(pe.b[pe.off(nm):].split(b'\0')[0].decode('latin1').lower())
         return out
-    need, opt, q = [], [], [exe.lower()]; seen = set(q)
+    need, opt, q = [], [], [exe.lower()]; seen = set(q) | {'steamclient.dll', 'steamclient64.dll'}   # Steam's client is the bridge (steam32.c), never the game's copy
     while q:
         k = q.pop(0); raw = open(idx[k], 'rb').read().lower()
         for d in imports(idx[k]):
@@ -138,7 +138,8 @@ def main():
     print('window layer:', 'full (32-bit GUI)' if gui else 'classic', '-', why)
     guifiles = {'gui32.m', 'gui32_font.m', 'w32glue.m'}
     srcs = [os.path.join(rt, f) for f in sorted(os.listdir(rt)) if f.endswith(('.c', '.s', '.m'))
-            and (f not in guifiles if not gui else f != 'user32.m')]
+            and (f not in guifiles if not gui else f != 'user32.m')
+            and (f != 'steam32.c' or any(os.path.basename(j[0]).lower() == 'steam_api.dll' for j in jobs))]   # the Steam bridge: only for a Steam game
     objs = [j[3] + '.o' for j in jobs]
     exe_out = os.path.join(outdir, os.path.splitext(os.path.basename(exe))[0].lower())
     cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \

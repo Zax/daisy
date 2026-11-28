@@ -57,6 +57,7 @@ typedef struct { const char *dll, *name; pe2_fn fn; uint32_t argbytes; uint32_t 
 #define TEB_TLSSLOTS 0xe10
 #define TEB_FRET     0xff0     /* double result handed to the bridge (private) */
 #define TEB_FRETFLAG 0xff8
+#define TEB_ECX      0xffc     /* ecx at the last native call: the object of a thiscall method (steam32.c) */
 #define TEB_SIZE     0x2000     /* second page: native/game call chain */
 
 extern __thread uint8_t *pe2_teb;

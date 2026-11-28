@@ -81,6 +81,7 @@ _pe2_call_game:
 # Preserves the game's ebx/esi/edi/ebp (SysV preserves rbx/rbp; rsi/rdi are saved here). Pops 4 + argbytes.
 .globl _pe2_bridge
 _pe2_bridge:
+    mov dword ptr [r15 + 0xffc], ecx      # TEB_ECX: thiscall natives read their object here
     push rsi
     push rdi
     mov rsi, rsp

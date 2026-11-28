@@ -69,7 +69,10 @@ static char *key_path(uint32_t h, const char *sub) {
     size_t n = strlen(l); while (n && l[n - 1] == '\\') l[--n] = 0;
     return l;
 }
-static int key_exists(const char *k) { for (uint32_t i = 0; i < g_nkeys; i++) if (!strcmp(g_keys[i], k)) return 1; return 0; }
+/* The values Steam sets on Windows, given by the Steam bridge (steam32.c) when the game has one; weak: answer none */
+__attribute__((weak)) int pe2_steam_regkey(const char *k) { return 0; }
+__attribute__((weak)) int pe2_steam_regval(int key, const char *name, uint32_t *type, uint8_t *buf, uint32_t *len) { return 2; }
+static int key_exists(const char *k) { for (uint32_t i = 0; i < g_nkeys; i++) if (!strcmp(g_keys[i], k)) return 1; return pe2_steam_regkey(k) != 0; }
 NATIVE(advapi32, RegOpenKeyExA, 5) {
     pthread_mutex_lock(&g_rl); reg_load();
     char *k = key_path(a[0], P(a[1])); int ok = k && key_exists(k);
@@ -93,6 +96,11 @@ NATIVE(advapi32, RegCloseKey, 1) { if (!root_name(a[0])) { free(h_get(a[0], H_MA
 static regval *val_find(const char *k, const char *name) {
     char *n = lower_dup(name ? name : "");
     for (uint32_t i = 0; i < g_nrv; i++) if (!strcmp(g_rv[i].key, k) && !strcmp(g_rv[i].name, n)) { free(n); return &g_rv[i]; }
+    int sk = pe2_steam_regkey(k);
+    if (sk) {   /* callers hold g_rl, so one slot is enough */
+        static regval sv; static uint8_t sd[600]; uint32_t ty = 0, len = sizeof sd - 1;
+        if (!pe2_steam_regval(sk, n, &ty, sd, &len)) { free(n); sv.type = ty; sv.len = len; sd[len] = 0; sv.data = (void *)sd; return &sv; }
+    }
     free(n); return 0;
 }
 NATIVE(advapi32, RegQueryValueExA, 6) {

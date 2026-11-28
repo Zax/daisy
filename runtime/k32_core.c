@@ -323,7 +323,7 @@ NATIVE(kernel32, ExitProcess, 1) { fflush(0); if (trace()) fprintf(stderr, "pe2:
 NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) _exit(a[1]); return 0; }
 NATIVE(kernel32, CreateProcessA, 10) { set_last_error(2); return 0; }
 NATIVE(kernel32, CreateProcessW, 10) { set_last_error(2); return 0; }
-NATIVE(kernel32, OpenProcess, 3) { set_last_error(5); return 0; }
+NATIVE(kernel32, OpenProcess, 3) { if (a[2] == (uint32_t)getpid()) return 0xffffffffu; set_last_error(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
 NATIVE(kernel32, GetExitCodeProcess, 2) { *(uint32_t *)P(a[1]) = 259; return 1; }
 NATIVE(kernel32, SetPriorityClass, 2) { return 1; }
 NATIVE(kernel32, GetPriorityClass, 1) { return 0x20; }

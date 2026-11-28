@@ -22,7 +22,7 @@ extern const pe2_modreg pe2_modules[];          /* from the generated build file
 
 __thread uint8_t *pe2_teb;
 static const pe2_native *g_nat; static uint32_t g_nnat;
-uint32_t pe2_argbytes[8192];
+uint32_t pe2_argbytes[16384];
 static uint32_t g_peb;
 const char *pe2_root = ".";
 const char *pe2_gamedir_win = "C:\\data";   /* the program's folder: "data" next to the app */
@@ -485,7 +485,7 @@ void pe2_init(int argc, char **argv) {
     unsigned long sz = 0;
     g_nat = (const pe2_native *)getsectiondata(&_mh_execute_header, "__DATA", "pe2nat", &sz);
     g_nnat = sz / sizeof(pe2_native);
-    if (g_nnat > 8192 || g_nnat * 32 > 0x80000) fatal("%s", "too many natives");
+    if (g_nnat > 16384) fatal("%s", "too many natives");
     /* claim the low regions first: with a 4 KB page zero, the kernel is free to place other mappings below 4 GB */
     lo_free(lo_alloc(16, 0));
     pe2_claim(0x00010000, PE2_STUBS + PE2_STUBS_SZ);    /* module window + stubs */
