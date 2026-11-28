@@ -32,10 +32,26 @@ def exes(d):
         s = os.path.getsize(g); q = os.path.dirname(g); dat = glob.glob(glob.escape(g[:-4]) + '_Data')
         r.append((s + (1 << 40 if dat or 'shipping' in n else 0) + (b == 64) * (1 << 20), g, b))
     return sorted(r, reverse=True)
+def sections(f):
+    try:
+        with open(f, 'rb') as h: b = h.read(4096)
+        o = struct.unpack_from('<I', b, 60)[0]; n, opt = struct.unpack_from('<H', b, o + 6)[0], struct.unpack_from('<H', b, o + 20)[0]
+        return [b[o + 24 + opt + 40 * i:o + 32 + opt + 40 * i].rstrip(b'\0').decode('latin-1').lower() for i in range(n)]
+    except Exception: return []
+pick = None
 if os.path.isdir(src): out = src
-else: unpack(src, out)
+else:
+    try: unpack(src, out)
+    except SystemExit: pass
+    if not exes(out) and pe(src):   # a game's own program dropped by itself (not an installer or archive): its folder is the game
+        f0 = os.path.dirname(os.path.abspath(src)); home = os.path.expanduser('~')
+        if f0 in ('/', home) or f0 in [os.path.join(home, x) for x in ('Downloads', 'Desktop', 'Documents')]:
+            sys.exit("drop the game's whole folder, not only its program")
+        out, pick = f0, os.path.abspath(src)
 e = exes(out)
+if pick: e = [x for x in e if x[1] == pick] or [(0, pick, pe(pick))]
 if not e: sys.exit('no Windows program found')
+if '.bind' in sections(e[0][1]): sys.exit("the game's program is locked by Steam's DRM (SteamStub), which DAISY cannot rewrite")
 _, g, b = e[0]; f = os.path.dirname(g); top = f; eng = ''
 if f.replace('\\', '/').endswith('Binaries/Win64'): top = os.path.dirname(os.path.dirname(os.path.dirname(f))); eng = 'Unreal'
 elif os.path.exists(f + '/UnityPlayer.dll'): eng = 'Unity IL2CPP' if os.path.exists(f + '/GameAssembly.dll') else 'Unity Mono (makes code while running: not supported)'

@@ -12,6 +12,9 @@
 // Drops anywhere on the window go to the app (the page cannot see a dropped file's path); hover effects stay in the page.
 @interface Web : WKWebView @property (weak) App *app; @end
 @implementation Web
+// the page fills the window under a transparent title bar, so the top strip (empty in the page) moves the window
+- (void)mouseDown:(NSEvent *)e {
+    if (e.locationInWindow.y > self.window.contentView.bounds.size.height - 40) [self.window performWindowDragWithEvent:e]; else [super mouseDown:e]; }
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)s { return YES; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)s {
     NSURL *u = [NSURL URLFromPasteboard:s.draggingPasteboard]; [super draggingExited:s]; if (u.isFileURL) [self.app chosen:u]; return u != nil; }

@@ -1026,14 +1026,6 @@ NATIVE(uxtheme, BeginBufferedAnimation, 8) { return 0; }   /* no animation: the 
 NATIVE(uxtheme, EndBufferedAnimation, 2) { return 0; }
 NATIVE(uxtheme, BufferedPaintRenderAnimation, 2) { return 0; }
 NATIVE(uxtheme, BufferedPaintStopAllAnimations, 1) { return 0; }
-/* desktop composition is off */
-NATIVE(dwmapi, DwmIsCompositionEnabled, 1) { if (a[0]) *(uint32_t *)P(a[0]) = 0; return 0; }
-NATIVE(dwmapi, DwmSetWindowAttribute, 4) { return 0x80263001; }   /* DWM_E_COMPOSITIONDISABLED */
-NATIVE(dwmapi, DwmGetWindowAttribute, 4) { return 0x80263001; }
-NATIVE(dwmapi, DwmGetColorizationColor, 2) { return 0x80263001; }
-NATIVE(dwmapi, DwmExtendFrameIntoClientArea, 2) { return 0x80263001; }
-NATIVE(dwmapi, DwmDefWindowProc, 5) { if (a[4]) *(uint32_t *)P(a[4]) = 0; return 0; }
-NATIVE(dwmapi, DwmFlush, 0) { return 0; }
 /* no input method editor */
 NATIVE(imm32, ImmGetContext, 1) { return 0; }
 NATIVE(imm32, ImmReleaseContext, 2) { return 1; }

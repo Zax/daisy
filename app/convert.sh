@@ -236,7 +236,7 @@ echo "STAGE Unpacking $(basename "$1")"; echo "PROGRESS 2"
 # unpacking reports by size: a folder copies 1:1; an installer or archive is assumed to expand to about 2.5x
 src=$(du -sk "$1" | cut -f1); [ -d "$1" ] || src=$((src * 5 / 2)); [ "$src" -gt 0 ] || src=1
 ( while sleep 1; do n=$(du -sk "$W/game" 2>/dev/null | cut -f1); echo "PROGRESS $((2 + 10 * ${n:-0} / src > 11 ? 11 : 2 + 10 * ${n:-0} / src))"; done ) & mon=$!
-j=$("$PY" -I -B "$K/kit/tools/intake.py" "$1" "$W/game" 2>/dev/null); rc=$?; kill $mon 2>/dev/null; wait $mon 2>/dev/null; j=$(printf '%s\n' "$j" | tail -1)
+j=$("$PY" -I -B "$K/kit/tools/intake.py" "$1" "$W/game" 2>"$W/intake.err"); rc=$?; kill $mon 2>/dev/null; wait $mon 2>/dev/null; j=$(printf '%s\n' "$j" | tail -1)
 get() { "$PY" -I -B -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("" if v is None else v)' "$j" "$1"; }
 # a plug-in installer: what it unpacked holds VST plug-ins and no program of its own (at most its setup/uninstaller)
 if [ -d "$W/game" ]; then
@@ -245,7 +245,8 @@ if [ -d "$W/game" ]; then
         PLUGS=(); winscan "$W/game"; macscan "$W/game"; [ ${#PLUGS[@]} -gt 0 ] && plugins_run
     fi
 fi
-[ $rc = 0 ] && [ -n "$j" ] || { echo "FAILED: could not unpack or find the game's program"; exit 1; }
+# intake says why it stopped (a lone program in Downloads, a DRM-locked program, nothing to unpack); else the general reason
+[ $rc = 0 ] && [ -n "$j" ] || { why=$(tail -1 "$W/intake.err" 2>/dev/null); echo "FAILED: ${why:-could not unpack or find the game's program}"; exit 1; }
 f=$(get folder); exe=$(get exe); bits=$(get bits); top=$(get top); [ -n "$top" ] || top="$f"
 # A dropped folder is the game's whole folder even when its program sits in a sub-folder (files beside that
 # sub-folder belong to the game too); an unpacked archive or installer likewise.

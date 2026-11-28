@@ -209,3 +209,14 @@ NATIVE(advapi32, OpenProcessToken, 3) { *(uint32_t *)P(a[2]) = 0x00070000; retur
 NATIVE(advapi32, LookupPrivilegeValueA, 3) { memset(P(a[2]), 0, 8); return 1; }
 NATIVE(advapi32, AdjustTokenPrivileges, 6) { return 1; }
 NATIVE(dbghelp, EnumerateLoadedModules, 3) { return 1; }
+
+/* dwmapi, for games too (not only the full window layer): a game that loads dwmapi.dll by name gets it */
+/* desktop composition is off */
+NATIVE(dwmapi, DwmIsCompositionEnabled, 1) { if (a[0]) *(uint32_t *)P(a[0]) = 0; return 0; }
+NATIVE(dwmapi, DwmSetWindowAttribute, 4) { return 0x80263001; }   /* DWM_E_COMPOSITIONDISABLED */
+NATIVE(dwmapi, DwmGetWindowAttribute, 4) { return 0x80263001; }
+NATIVE(dwmapi, DwmGetColorizationColor, 2) { return 0x80263001; }
+NATIVE(dwmapi, DwmExtendFrameIntoClientArea, 2) { return 0x80263001; }
+NATIVE(dwmapi, DwmDefWindowProc, 5) { if (a[4]) *(uint32_t *)P(a[4]) = 0; return 0; }
+NATIVE(dwmapi, DwmFlush, 0) { return 0; }
+NATIVE(dwmapi, DwmEnableMMCSS, 1) { return 0; }   /* games ask for it by name and call it unchecked */
