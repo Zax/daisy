@@ -88,6 +88,15 @@ static uint32_t code_at(uint32_t orig) {
     return 0;
 }
 static uint64_t g_text_lo, g_text_hi;
+const char *pe2_module_rel(const char *name) {
+    static char out[64][300]; static int k;
+    for (const pe2_modreg *r = pe2_modules; r->name; r++) if (!strcasecmp(r->name, name) && r->rel) {
+        char *o = out[k++ & 63]; snprintf(o, 300, "%s", r->rel);
+        for (char *c = o; *c; c++) if (*c == '/') *c = '\\';
+        return o;
+    }
+    return name;
+}
 static uint32_t missing_stub(const char *dll, const char *name) {
     uint32_t i = g_nmissing++;
     if (i >= 4096) fatal("%s", "too many unresolved imports");
@@ -249,7 +258,7 @@ static uint32_t load_module(const char *name) {
     pthread_mutex_lock(&g_ldr);
     const pe2_modreg *r = find_reg(name);
     if (!r) fatal("no rewritten module %s", name);
-    char path[1024]; snprintf(path, sizeof path, "%s/%s", g_gamedir_host, r->name);
+    char path[1024]; snprintf(path, sizeof path, "%s/%s", g_gamedir_host, r->rel ? r->rel : r->name);
     long n; uint8_t *b = (uint8_t *)read_file(path, &n);
     if (!b) fatal("cannot read %s", path);
     uint32_t pe = rd32(b + 0x3c), opt = pe + 24;
@@ -286,6 +295,7 @@ static uint32_t load_module(const char *name) {
     pthread_mutex_unlock(&g_ldr);
 
     /* imports */
+    uint32_t m_missing0 = g_nmissing;
     uint32_t imp = rd32(img + opt + 104);
     for (uint32_t d = imp; d && rd32(img + d + 12); d += 20) {
         const char *dll = (char *)img + rd32(img + d + 12);
@@ -301,6 +311,12 @@ static uint32_t load_module(const char *name) {
             if (!addr) { char o[16]; snprintf(o, sizeof o, "#%u", ord); addr = missing_stub(dll, fn ? fn : o); }
             memcpy(img + ft + 4 * k, &addr, 4);
         }
+    }
+    /* the log names every Windows function this module imports that DAISY does not have yet (called = it stops) */
+    if (g_nmissing > m_missing0) {
+        fprintf(stderr, "pe2: %s imports %u functions DAISY does not have yet:", m->name, g_nmissing - m_missing0);
+        for (uint32_t i = m_missing0; i < g_nmissing; i++) fprintf(stderr, " %s", g_missing[i]);
+        fprintf(stderr, "\n");
     }
     /* static TLS */
     uint32_t tlsd = rd32(img + opt + 96 + 8 * 9);

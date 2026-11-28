@@ -142,7 +142,7 @@ def main():
         else:
             mb = base; base = (base + size + 0xffff) & ~0xffff
         jobs.append((path, prefix(name), mb, os.path.join(outdir, prefix(name))))
-        regs.append((os.path.basename(path), prefix(name), size))
+        regs.append((os.path.basename(path), prefix(name), size, os.path.relpath(path, gamedir).replace(os.sep, '/')))
     if base > 0x1f000000: raise SystemExit('modules do not fit below 0x1f000000')
     # Each rewriter holds about 400 bytes of memory per byte of the module it rewrites (measured: a 16.6 MB program
     # peaked at 6.5 GB). One worker per core on a big game used more memory than the Mac has and froze it, so the
@@ -166,10 +166,10 @@ def main():
     jobs = [j for j in jobs if j not in bad]; regs = [r for r in regs if r[1] not in {j[1] for j in bad}]
     with open(os.path.join(outdir, 'modules.c'), 'w') as f:
         f.write('#include "pe2.h"\n')
-        for _, p, _s in regs: f.write(f'extern const pe2_moddesc {p}_mod;\n')
+        for _, p, _s, _r in regs: f.write(f'extern const pe2_moddesc {p}_mod;\n')
         f.write('const pe2_modreg pe2_modules[] = {\n')
-        for n, p, sz in regs: f.write(f'    {{"{n}", &{p}_mod, {sz:#x}}},\n')
-        f.write('    {0, 0, 0}};\n')
+        for n, p, sz, rel in regs: f.write(f'    {{"{n}", &{p}_mod, {sz:#x}, "{rel}"}},\n')
+        f.write('    {0, 0, 0, 0}};\n')
         f.write(f'const char *pe2_program_exe = "{os.path.basename(find(gamedir, exe))}";\n')
     rt = os.path.join(HERE, 'runtime')
     gui, why = gui_mode([j[0] for j in jobs])

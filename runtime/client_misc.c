@@ -16,6 +16,8 @@ NATIVE(gdi32, GetDeviceCaps, 2) {
                     case 88: case 90: return 96; case 116: return 60; case 24: return 0xffffffff; default: return 0; }
 }
 NATIVE(gdi32, CreateCompatibleDC, 1) { return ++g_gdi; }
+/* stock pens, brushes and fonts: games ask for BLACK_BRUSH for a window class; a fixed handle per kind is enough */
+NATIVE(gdi32, GetStockObject, 1) { return a[0] <= 19 ? 0x80000100u + a[0] : 0; }
 NATIVE(gdi32, CreateCompatibleBitmap, 3) { return ++g_gdi; }
 NATIVE(gdi32, CreateDIBSection, 6) {
     uint32_t *bi = P(a[1]); int32_t w = bi[1], h = bi[2]; uint32_t bpp = ((uint16_t *)bi)[7];

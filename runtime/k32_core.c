@@ -415,7 +415,7 @@ NATIVE(kernel32, GetModuleHandleW, 1) {
 static uint32_t modfilename(uint32_t h, char *out, uint32_t cap) {
     const char *n = pe2_module_name(h ? h : pe2_exe_base);
     if (!n) { set_last_error(126); return 0; }
-    char tmp[300]; int k = snprintf(tmp, sizeof tmp, "%s\\%s", pe2_gamedir_win, n);
+    char tmp[300]; int k = snprintf(tmp, sizeof tmp, "%s\\%s", pe2_gamedir_win, pe2_module_rel(n));
     if (strcasecmp(n + strlen(n) - 4, ".exe") && strcasecmp(n + strlen(n) - 4, ".dll")) k = snprintf(tmp, sizeof tmp, "C:\\WINDOWS\\system32\\%s", n);
     if (!cap) return 0;
     snprintf(out, cap, "%s", tmp);
