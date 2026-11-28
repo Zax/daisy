@@ -54,7 +54,13 @@ else: open(B + '/src/exe_main.c', 'w').write(('#define EXE_FRESH "%s"\n#define E
 flags = ' '.join(open(f'{B}/src/{r}.flags').read().replace('\n', ' ') for r in regs); open(B + '/src/flags', 'w').write(flags)
 shutil.copytree(H + '/w64', B + '/src/w64')
 skip |= {'steamclient64.dll', 'steamclient.dll'}   # Steam's client is the bridge (w64/steam64.m), never the game's copy
-if 'steam_api64.dll' not in {f.lower() for f in os.listdir(folder)}: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Steam game
+_steam = 'steam_api64.dll' in {f.lower() for f in os.listdir(folder)}
+if _steam:   # the bridge's tables are made on this Mac from Valve's own download (tools/steam_sdk.py), never shipped
+    _r = subprocess.run([sys.executable, '-I', '-B', H + '/tools/steam_sdk.py', H], capture_output=True, text=True)
+    print('steam bridge:', (_r.stdout.strip() or _r.stderr.strip() or 'FAILED: no answer').splitlines()[-1]); _steam = _r.returncode == 0
+    if _steam:
+        for _o in ('steam_gen.h', 'steam_structs.h'): shutil.copy(H + '/w64/' + _o, B + '/src/w64/' + _o)
+if not _steam: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Steam game whose tables could be made
 shutil.copytree(H + '/m32/shim', B + '/src/m32/shim')   # the plug-in protocol the window layer's plug-in editor uses (w64/plugwin.h)
 if opt('--post'): shutil.copy(H + '/tests/d3d11/post.m', B + '/src/post.m')
 sh = opt('--shaders'); res = B + '/Resources'; os.makedirs(res)

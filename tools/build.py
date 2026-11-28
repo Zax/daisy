@@ -97,6 +97,14 @@ def gui_mode(paths):
     if len(lack) >= 8: return True, f'{len(lack)} window or drawing functions the game runtime lacks'
     return False, (f'game runtime ({len(lack)} lacking: ' + ' '.join(lack) + ')') if lack else 'game runtime'
 
+def steam_ok(jobs):
+    """a Steam game gets the bridge; its tables are made on this Mac from Valve's own download (tools/steam_sdk.py)"""
+    if not any(os.path.basename(j[0]).lower() == 'steam_api.dll' for j in jobs): return False
+    r = subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'tools', 'steam_sdk.py'), HERE], capture_output=True, text=True)
+    print('steam bridge:', (r.stdout.strip() or r.stderr.strip() or 'FAILED: no answer').splitlines()[-1])
+    return r.returncode == 0
+
+
 def main():
     plugin = '--plugin' in sys.argv
     gamedir, outdir, exe, dlls = sys.argv[1], sys.argv[2], sys.argv[3], [a for a in sys.argv[4:] if a != '--plugin']
@@ -139,7 +147,7 @@ def main():
     guifiles = {'gui32.m', 'gui32_font.m', 'w32glue.m'}
     srcs = [os.path.join(rt, f) for f in sorted(os.listdir(rt)) if f.endswith(('.c', '.s', '.m'))
             and (f not in guifiles if not gui else f != 'user32.m')
-            and (f != 'steam32.c' or any(os.path.basename(j[0]).lower() == 'steam_api.dll' for j in jobs))]   # the Steam bridge: only for a Steam game
+            and (f != 'steam32.c' or steam_ok(jobs))]   # the Steam bridge: only for a Steam game
     objs = [j[3] + '.o' for j in jobs]
     exe_out = os.path.join(outdir, os.path.splitext(os.path.basename(exe))[0].lower())
     cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
