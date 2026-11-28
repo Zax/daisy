@@ -12,6 +12,7 @@ static w64win *top(w64win *w) { while (w->parent) w = w->parent; return w; }
 void *w64_top(void *w) { return top(w); }
 void w64_client_size(void *p, int *a, int *b) { w64win *w = p; *a = w->rw; *b = w->rh; }
 NSView *w64_view(void *h) { w64win *w = W(h); return w && w->win ? w->win.contentView : nil; }
+struct gdc; NSView *w64_dc_view(void *dc);   /* the window a device context draws on (OpenGL: w64/wgl.m) */
 #define SBW 16
 static void inset(w64win *w, int *l, int *t, int *r, int *b) { int e = 0; if (w->parent) { if (w->ex & 0x200) e = 2; else if (w->style & 0x800000) e = 1; } *l = *t = *r = *b = e; if (w->sbon[1] && (w->style & 0x200000)) *r += SBW; if (w->sbon[0] && (w->style & 0x100000)) *b += SBW; }
 static void csize(w64win *w, int *cw, int *ch) { int l, t, r, b; inset(w, &l, &t, &r, &b); *cw = imax(0, w->rw - l - r); *ch = imax(0, w->rh - t - b); }
@@ -27,6 +28,7 @@ static gobj *visrgn(w64win *w, int nc, int keepkids) { int x, y, cw, ch; if (nc)
     for (w64win *v = w; v->parent; v = v->parent) if (v->style & 0x04000000) for (w64win *s = v->parent->kid; s && s != v; s = s->next) if (s->style & 0x10000000 && !s->clear) { int a, b; wo(s, &a, &b); int32_t q[4] = {a, b, a + s->rw, b + s->rh}; gobj *h = w64_rg(1, q), *n = w64_rg_op(g, h, 4); w64_rg_free(h); w64_rg_free(g); g = n; } return g; }
 static gdc *wdc(w64win *w, int nc) { int x, y; if (nc) wo(w, &x, &y); else co(w, &x, &y); gdc *d = w64_dc(w, visrgn(w, nc, 0), x, y); return d; }
 U(GetDC, void *, void *h) { w64win *w = W(h); if (!w || w->msgonly) return w64_dc(0, 0, 0, 0); if (w->ownDC) { gdc *d = w->ownDC; int x, y; co(w, &x, &y); d->ox = x; d->oy = y; w64_rg_free(d->vis); d->vis = visrgn(w, 0, 0); w64_rg_free(d->eff); d->eff = d->clip ? w64_rg_op(d->vis, d->clip, 1) : w64_rg_op(d->vis, 0, 5); return d; } gdc *d = wdc(w, 0); if (w->cs & 0x20) w->ownDC = d; return d; }
+NSView *w64_dc_view(void *dc) { gdc *d = dc; return d && d->win ? w64_view(d->win) : nil; }
 U(GetDCEx, void *, void *h, gobj *r, uint32_t f) { w64win *w = W(h); if (!w) return w64_dc(0, 0, 0, 0); return f & 1 ? wdc(w, 1) : wdc(w, 0); }
 U(GetWindowDC, void *, void *h) { w64win *w = W(h); if (!w) return w64_dc(0, 0, 0, 0); int x, y; wo(w, &x, &y); int32_t r[4] = {x, y, x + w->rw, y + w->rh}; return w64_dc(w, w64_rg(1, r), x, y); }
 U(ReleaseDC, int, void *h, gdc *d) { w64win *w = W(h); if (w && w->ownDC == d) return 1; w64_dc_free(d); return 1; }

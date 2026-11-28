@@ -22,6 +22,8 @@ static wnd g_w[64]; static uint32_t g_nw;
 #define HWND_DESKTOP 0x00010000u
 static wnd *W(uint32_t h) { if (h < HWND_BASE || (h - HWND_BASE) % 4) return 0; uint32_t i = (h - HWND_BASE) / 4; return i < g_nw && g_w[i].hwnd ? &g_w[i] : 0; }
 CAMetalLayer *pe2_window_layer(uint32_t h) { wnd *w = W(h); return w ? w->layer : nil; }
+/* GetDC answers one value for every window here: OpenGL draws on the newest window (runtime/gl32.m) */
+NSView *pe2_dc_view(uint32_t dc) { for (int i = (int)g_nw - 1; i >= 0; i--) if (g_w[i].hwnd && g_w[i].view) return g_w[i].view; return nil; }
 void pe2_window_size(uint32_t h, int *cw, int *ch) { wnd *w = W(h); *cw = w ? w->w : 800; *ch = w ? w->h : 600; }
 
 typedef struct { char name[64]; uint32_t wndproc, style, cursor; } wclass;

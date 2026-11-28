@@ -94,7 +94,7 @@ HID(HidD_FreePreparsedData) HID(HidD_GetAttributes) HID(HidD_GetHidGuid) HID(Hid
 /* ---- graphics side doors */
 RET(d3d9, D3DPERF_BeginEvent, -1) RET(d3d9, D3DPERF_EndEvent, -1) RET(d3d9, D3DPERF_GetStatus, 0) RET(d3d9, D3DPERF_SetMarker, 0) RET(d3d9, D3DPERF_SetOptions, 0)
 RET(dwmapi, DwmEnableMMCSS, 0) RET(dwmapi, DwmFlush, 0) RET(dwmapi, DwmGetCompositionTimingInfo, 0x88980090)
-FAIL(opengl32, wglCreateContext, 50) FAIL(opengl32, wglDeleteContext, 50) FAIL(opengl32, wglGetCurrentContext, 0) FAIL(opengl32, wglGetCurrentDC, 0) FAIL(opengl32, wglGetProcAddress, 127) FAIL(opengl32, wglMakeCurrent, 50)
+/* opengl32: w64/wgl.m */
 RET(uiautomationcore, UiaClientsAreListening, 0) RET(uiautomationcore, UiaHostProviderFromHwnd, 0x80004001) RET(uiautomationcore, UiaRaiseAutomationEvent, 0) RET(uiautomationcore, UiaRaiseAutomationPropertyChangedEvent, 0) RET(uiautomationcore, UiaReturnRawElementProvider, 0)
 RET(imm32, ImmCreateContext, 0) RET(imm32, ImmDestroyContext, 1) RET(imm32, ImmGetDescriptionW, 0) RET(imm32, ImmGetIMEFileNameW, 0) RET(imm32, ImmGetConversionStatus, 0) RET(imm32, ImmEscapeW, 0) RET(imm32, ImmSetCompositionFontW, 0)
 FAIL(iphlpapi, IcmpCreateFile, 50) RET(iphlpapi, IcmpCloseHandle, 1) FAIL(iphlpapi, IcmpSendEcho, 11010)

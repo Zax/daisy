@@ -206,6 +206,7 @@ int pe2_is_program_code(uint64_t a) {
 }
 
 /* address of a native function by (dll, name); unresolved names get a reporting stub so a COM vtable is never 0 */
+uint32_t pe2_native_find(const char *dll, const char *name) { return native_lookup(dll, name, 0); }   /* 0 when there is none */
 uint32_t pe2_native_addr(const char *dll, const char *name) {
     uint32_t a = native_lookup(dll, name, 0);
     return a ? a : missing_stub(dll, name);

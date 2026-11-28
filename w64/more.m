@@ -48,7 +48,7 @@ NO(version, GetFileVersionInfoA, 1812, 0) NO(version, VerQueryValueA, 1812, 0) N
 NO(shell32, DragFinish, 0, 0) NO(shell32, DragQueryFileW, 0, 0) NO(shell32, SHAddToRecentDocs, 0, 0)
 /* palettes: a 32-bit screen has none */
 W64(gdi32, CreatePalette, void *, const void *l) { return calloc(1, 4096); }   /* kind 0: a handle that draws nothing */
-NO(gdi32, RealizePalette, 0, 0) NO(gdi32, SelectPalette, 0, 1) NO(gdi32, SetMapMode, 0, 1) NO(gdi32, DescribePixelFormat, 2000, 0) NO(gdi32, GetPixelFormat, 0, 0) NO(gdi32, SetPixelFormat, 2000, 0)
+NO(gdi32, RealizePalette, 0, 0) NO(gdi32, SelectPalette, 0, 1) NO(gdi32, SetMapMode, 0, 1)
 /* oleaut32 strings: byte length sits before the text */
 static uint16_t *bs(const void *s, uint32_t n) { uint8_t *p = malloc(n + 8 + 6); if (!p) return 0; *(uint32_t *)(p + 4) = n; if (s) memcpy(p + 8, s, n); else memset(p + 8, 0, n); memset(p + 8 + n, 0, 6); return (uint16_t *)(p + 8); }
 static uint32_t wl(const uint16_t *s) { uint32_t n = 0; while (s[n]) n++; return n; }
