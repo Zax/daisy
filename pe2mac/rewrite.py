@@ -416,8 +416,14 @@ class Rewriter:
         # a relocation target that itself begins with a relocated pointer is a pointer table, never code: no instruction
         # starts with a 4-byte address. msvcp140 keeps its vtables in .text; std::locale's was decoded as code, its
         # address became the rewritten code's, and the first virtual call read code bytes as a pointer.
+        # The same holds for one that starts with two zero bytes ("add [eax], al", which no compiled function begins
+        # with): msvcp140's virtual-base tables {0, offset} sit there too, and a stream constructor read its offset
+        # out of rewritten code.
         for t in reloc_targets:
-            if t - pe.base in pe.relocs and pe.is_exec(t - pe.base): self.data_targets.add(t - pe.base)
+            r = t - pe.base
+            if not pe.is_exec(r): continue
+            w = pe.u32(r)
+            if r in pe.relocs or (w is not None and not w & 0xffff): self.data_targets.add(r)
         self.stats = dict(instructions=len(self.insns), entries=len(self.entries), reloc_starts_kept=kept,
                           reloc_starts_dropped=dropped)
 
