@@ -115,20 +115,41 @@ static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint
 }
 NATIVE(kernel32, CreateFileA, 7) { return create_file(P(a[0]), a[1], a[4], a[5]); }
 NATIVE(kernel32, CreateFileW, 7) { char *p = w2u(P(a[0])); uint32_t r = create_file(p, a[1], a[4], a[5]); free(p); return r; }
-NATIVE(kernel32, ReadFile, 5) {
+/* Reads and writes, plain or overlapped. An OVERLAPPED call is done at once at the offset it names (Windows allows
+   a file request to complete synchronously): the count goes in InternalHigh, Internal = STATUS_SUCCESS, its event is
+   set and GetOverlappedResult reads the count back. Before this, an overlapped read ran at the file's current position
+   and its result was never reported, so Source's file system failed every async read ("failed to read N bytes").
+   Regular files are read until the count or end of file: one read() may return less. */
+uint64_t pe2_set_event_native(uint32_t h);
+static int64_t rw_all(int fd, void *buf, uint32_t n, int64_t at, int wr) {
+    uint32_t done = 0;
+    while (done < n) {
+        ssize_t r = wr ? (at >= 0 ? pwrite(fd, (char *)buf + done, n - done, at + done) : write(fd, (char *)buf + done, n - done))
+                       : (at >= 0 ? pread(fd, (char *)buf + done, n - done, at + done) : read(fd, (char *)buf + done, n - done));
+        if (r < 0) { if (errno == EINTR) continue; if (!done) return -1; break; }
+        if (r == 0) break;
+        done += (uint32_t)r;
+        if (!wr && at < 0 && done < n) { struct stat st; if (fstat(fd, &st) || !S_ISREG(st.st_mode)) break; }   /* pipes, consoles: what came */
+    }
+    return done;
+}
+static uint64_t file_rw(const uint32_t *a, int wr) {
     fobj *f = h_get(a[0], H_FILE); if (!f) { set_last_error(6); return 0; }
-    ssize_t n = read(f->fd, P(a[1]), a[2]);
-    if (n < 0) { host_errno_to_win(); return 0; }
-    if (a[3]) *(uint32_t *)P(a[3]) = n;
+    uint32_t *ov = a[4] ? P(a[4]) : 0;
+    int64_t at = ov ? ((int64_t)ov[3] << 32 | ov[2]) : -1;
+    int64_t n = rw_all(f->fd, P(a[1]), a[2], at, wr);
+    if (n < 0) { host_errno_to_win(); if (ov) ov[0] = 0xc0000185; return 0; }
+    if (a[3]) *(uint32_t *)P(a[3]) = (uint32_t)n;
+    if (ov) {
+        if (at >= 0) lseek(f->fd, at + n, SEEK_SET);
+        ov[0] = (!wr && n == 0 && a[2]) ? 0xc0000011 : 0; ov[1] = (uint32_t)n;   /* STATUS_END_OF_FILE for a read past the end */
+        if (ov[4] & ~1u) pe2_set_event_native(ov[4] & ~1u);
+        if (ov[0]) { set_last_error(38); return 0; }   /* ERROR_HANDLE_EOF */
+    }
     return 1;
 }
-NATIVE(kernel32, WriteFile, 5) {
-    fobj *f = h_get(a[0], H_FILE); if (!f) { set_last_error(6); return 0; }
-    ssize_t n = write(f->fd, P(a[1]), a[2]);
-    if (n < 0) { host_errno_to_win(); return 0; }
-    if (a[3]) *(uint32_t *)P(a[3]) = n;
-    return 1;
-}
+NATIVE(kernel32, ReadFile, 5) { return file_rw(a, 0); }
+NATIVE(kernel32, WriteFile, 5) { return file_rw(a, 1); }
 NATIVE(kernel32, SetFilePointer, 4) {
     fobj *f = h_get(a[0], H_FILE); if (!f) { set_last_error(6); return 0xffffffff; }
     int64_t off = a[2] ? ((int64_t)*(int32_t *)P(a[2]) << 32) | a[1] : (int64_t)(int32_t)a[1];

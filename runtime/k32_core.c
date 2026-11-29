@@ -348,7 +348,18 @@ NATIVE(kernel32, GetProcessTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]
 NATIVE(kernel32, GetThreadTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]), 0, 8); return 1; }
 NATIVE(kernel32, CreatePipe, 4) { set_last_error(120); return 0; }
 NATIVE(kernel32, PeekNamedPipe, 6) { set_last_error(120); return 0; }
-NATIVE(kernel32, GetOverlappedResult, 4) { set_last_error(120); return 0; }
+/* the I/O already finished when it was asked for (k32_files.c), so the result is in the OVERLAPPED */
+static uint64_t ov_result(uint32_t pov, uint32_t pn) {
+    uint32_t *ov = pov ? P(pov) : 0; if (!ov) { set_last_error(87); return 0; }
+    if (pn) *(uint32_t *)P(pn) = ov[1];
+    if (ov[0] == 0xc0000011) { set_last_error(38); return 0; }
+    if (ov[0]) { set_last_error(ov[0] == 0x103 ? 996 : 31); return 0; }
+    return 1;
+}
+NATIVE(kernel32, GetOverlappedResult, 4) { return ov_result(a[1], a[2]); }
+NATIVE(kernel32, GetOverlappedResultEx, 5) { return ov_result(a[1], a[2]); }
+NATIVE(kernel32, CancelIo, 1) { return 1; }
+NATIVE(kernel32, CancelIoEx, 2) { set_last_error(1168); return 0; }   /* ERROR_NOT_FOUND: nothing is pending */
 NATIVE(kernel32, GetLastError, 0) { return *teb32(TEB_LASTERR); }
 NATIVE(kernel32, SetLastError, 1) { set_last_error(a[0]); return 0; }
 NATIVE(kernel32, SetErrorMode, 1) { return 0; }
