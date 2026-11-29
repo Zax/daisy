@@ -15,16 +15,20 @@
 #define BUF64 0x300000000ull
 #define CODE64 0x300100000ull
 #define MEM 512
-typedef struct { uint64_t r[16], fl; uint32_t mx, pad; uint8_t x[16][16]; uint8_t mem[MEM]; } state;
-typedef struct { state s; uint32_t fault, pad; } result;
+/* x87: top of stack, control word, C0-C3 (status word bits 0x4700), tags by physical register (1 = empty), and the
+   registers by physical number as doubles (the lifter keeps doubles; the cases run with 53-bit precision) */
+typedef struct { uint64_t r[16], fl; uint32_t mx, pad; uint8_t x[16][16]; uint8_t mem[MEM];
+                 uint32_t top; uint16_t fcw, fsw; uint8_t tag[8]; double st[8]; } state;
+typedef struct { state s; uint32_t fault, path; } result;   /* path: 1 = a branch went to its target */
 
-state g_in, g_out; uint64_t g_host_rsp, g_target; uint32_t g_mx_default = 0x1f80;
+state g_in, g_out; uint64_t g_host_rsp, g_target; uint32_t g_mx_default = 0x1f80; uint8_t g_taken;
+__attribute__((aligned(16))) uint8_t g_fx[512], g_fxo[512];
 void run_case(void);
 /* load every register from g_in, jump to the case's code; its last instruction jumps back to case_back, which stores
    every register in g_out. Nothing between the load and the store touches flags or registers. */
 __asm__(".intel_syntax noprefix\n.text\n.globl _run_case\n_run_case:\n"
         " push rbx\n push rbp\n push r12\n push r13\n push r14\n push r15\n mov [rip + _g_host_rsp], rsp\n"
-        " ldmxcsr [rip + _g_in + 136]\n"
+        " fxrstor [rip + _g_fx]\n ldmxcsr [rip + _g_in + 136]\n"
 #define XL(k) " movdqu xmm" #k ", [rip + _g_in + 144 + 16 * " #k "]\n"
         XL(0) XL(1) XL(2) XL(3) XL(4) XL(5) XL(6) XL(7) XL(8) XL(9) XL(10) XL(11) XL(12) XL(13) XL(14) XL(15)
         " push qword ptr [rip + _g_in + 128]\n popfq\n"
@@ -42,9 +46,25 @@ __asm__(".intel_syntax noprefix\n.text\n.globl _run_case\n_run_case:\n"
         " mov rsp, [rip + _g_host_rsp]\n pushfq\n pop qword ptr [rip + _g_out + 128]\n stmxcsr [rip + _g_out + 136]\n"
 #define XS(k) " movdqu [rip + _g_out + 144 + 16 * " #k "], xmm" #k "\n"
         XS(0) XS(1) XS(2) XS(3) XS(4) XS(5) XS(6) XS(7) XS(8) XS(9) XS(10) XS(11) XS(12) XS(13) XS(14) XS(15)
-        " cld\n ldmxcsr [rip + _g_mx_default]\n"
-        " pop r15\n pop r14\n pop r13\n pop r12\n pop rbp\n pop rbx\n ret\n.att_syntax\n");
-extern uint8_t case_back[];
+        " fxsave [rip + _g_fxo]\n fninit\n cld\n ldmxcsr [rip + _g_mx_default]\n"
+        " pop r15\n pop r14\n pop r13\n pop r12\n pop rbp\n pop rbx\n ret\n"
+        /* a branch case's target: note it (a store changes no flag or register) and finish as above */
+        ".globl _case_taken\n_case_taken:\n mov byte ptr [rip + _g_taken], 1\n jmp _case_back\n.att_syntax\n");
+extern uint8_t case_back[], case_taken[];
+
+static void fx_in(const state *s) {
+    memset(g_fx, 0, 512);
+    *(uint16_t *)g_fx = s->fcw; *(uint16_t *)(g_fx + 2) = (uint16_t)((s->fsw & 0x4700) | (s->top & 7) << 11);
+    uint8_t ftw = 0; for (int j = 0; j < 8; j++) if (!s->tag[j]) ftw |= (uint8_t)(1 << j);
+    g_fx[4] = ftw; *(uint32_t *)(g_fx + 24) = s->mx; *(uint32_t *)(g_fx + 28) = 0xffff;
+    for (int i = 0; i < 8; i++) { long double v = s->st[(s->top + i) & 7]; memcpy(g_fx + 32 + 16 * i, &v, 10); }
+}
+static void fx_out(state *s) {
+    s->fcw = *(uint16_t *)g_fxo; uint16_t sw = *(uint16_t *)(g_fxo + 2);
+    s->top = (sw >> 11) & 7; s->fsw = sw & 0x4700;
+    for (int j = 0; j < 8; j++) s->tag[j] = !(g_fxo[4] >> j & 1);
+    for (int i = 0; i < 8; i++) { long double v = 0; memcpy(&v, g_fxo + 32 + 16 * i, 10); s->st[(s->top + i) & 7] = s->tag[(s->top + i) & 7] ? 0 : (double)v; }
+}
 
 static sigjmp_buf g_jb;
 static void on_fault(int s, siginfo_t *si, void *uc) { (void)si; (void)uc; siglongjmp(g_jb, s); }
@@ -63,18 +83,21 @@ int main(int argc, char **argv) {
     struct sigaction a = {0}; a.sa_sigaction = on_fault; a.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&a.sa_mask);
     int sigs[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP}; for (int i = 0; i < 5; i++) sigaction(sigs[i], &a, 0);
     for (uint32_t k = 0; k < ncase; k++) {
-        uint32_t mode, len; uint8_t bytes[64];
-        if (fread(&mode, 4, 1, f) != 1 || fread(&len, 4, 1, f) != 1 || fread(bytes, 1, 64, f) != 64 || len > 48) { fprintf(stderr, "cert_x86: short cases file\n"); return 2; }
+        uint32_t h[4]; uint8_t bytes[64];
+        if (fread(h, 4, 4, f) != 4 || fread(bytes, 1, 64, f) != 64 || h[1] > 48 || (h[2] && (h[2] < h[1] + 14 || h[2] > 50))) { fprintf(stderr, "cert_x86: short cases file\n"); return 2; }
+        uint32_t mode = h[0], len = h[1], taken = h[2];
         uint8_t *at = code + 64 * (uint64_t)k; memcpy(at, bytes, len);
+        /* after the instruction (and at a branch's target): jmp [rip + 0] to case_back (case_taken) */
         at[len] = 0xff; at[len + 1] = 0x25; memset(at + len + 2, 0, 4); uint64_t back = (uint64_t)case_back; memcpy(at + len + 6, &back, 8);
+        if (taken) { at[taken] = 0xff; at[taken + 1] = 0x25; memset(at + taken + 2, 0, 4); back = (uint64_t)case_taken; memcpy(at + taken + 6, &back, 8); }
         uint8_t *mem = mode == 32 ? m32 : m64;
         for (uint32_t s = 0; s < nst; s++) {
             result r = {0};
             if (fread(&g_in, sizeof g_in, 1, f) != 1) { fprintf(stderr, "cert_x86: short cases file\n"); return 2; }
-            memcpy(mem, g_in.mem, MEM); memset(&g_out, 0, sizeof g_out); g_target = (uint64_t)at;
+            memcpy(mem, g_in.mem, MEM); memset(&g_out, 0, sizeof g_out); g_target = (uint64_t)at; g_taken = 0; fx_in(&g_in);
             int sig = sigsetjmp(g_jb, 1);
-            if (!sig) { run_case(); r.s = g_out; memcpy(r.s.mem, mem, MEM); }
-            else { __asm__ volatile("cld\n ldmxcsr %0" : : "m"(g_mx_default)); r.fault = sig == SIGFPE ? 3 : sig == SIGILL ? 1 : 2; }
+            if (!sig) { run_case(); r.s = g_out; memcpy(r.s.mem, mem, MEM); fx_out(&r.s); r.path = g_taken; }
+            else { __asm__ volatile("fninit\n cld\n ldmxcsr %0" : : "m"(g_mx_default)); r.fault = sig == SIGFPE ? 3 : sig == SIGILL ? 1 : 2; }
             fwrite(&r, sizeof r, 1, o);
         }
     }

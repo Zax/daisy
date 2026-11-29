@@ -12,8 +12,10 @@ memory are compared. A flag the Intel manual leaves undefined after an instructi
 assembled for 64-bit mode with 32-bit operands (identical results in the low 32 bits); forms that only exist in 32-bit
 mode (push/pop of 32-bit registers, pusha) are left to the 64-bit cases.
 
-Not covered yet: x87 (the x86 half does not capture the x87 state), branches (setcc and cmovcc check the same
-conditions), cpuid/rdtsc, and the MXCSR exception flags.
+x87: the stack, its tags, top, the control word and C0-C3 are compared (the cases run with Windows' 53-bit precision,
+which is what the lifter's doubles hold); C0-C3 only where the manual defines them, and C1 (the rounding indicator)
+only for fxam and fprem. Branches: each one's target is a marker, and the path taken (and, for calls, what was pushed)
+is compared. Not covered: fnstenv/fnsave/fldenv/frstor, cpuid/rdtsc, and the MXCSR and x87 exception flags.
 
     certify.py <work dir>          (on an Apple silicon Mac with Rosetta and capstone; ~1 minute)
 Prints one line per form that differs, then a summary; exit 0 only when nothing differs."""
@@ -54,7 +56,7 @@ def cases(mode):
     b = 'rbx' if mode == 64 else 'ebx'
     m = lambda w, d=8: f'{PTR[w]} ptr [{b} + {d}]'   # noqa: E731  rbx points into the memory buffer
     out = []
-    add = lambda t, undef=0, adj=None, approx=False: out.append((t, undef, adj, approx))   # noqa: E731
+    add = lambda t, undef=0, adj=None, approx=False: out.append((t, undef, adj, approx, None))   # noqa: E731
     for w in W:
         a, s, c, d = REGS[w][0], REGS[w][3], REGS[w][2], REGS[w][3]
         im = 0x5a if w == 8 else 0x1234 if w == 16 else 0x7ffffff3
@@ -171,7 +173,98 @@ def cases(mode):
                   'cvttss2si rax, xmm1', 'cvtsd2si rax, xmm1', 'cvttsd2si rax, xmm1', 'movnti qword ptr [rbx + 8], rax',
                   'addps xmm9, xmm10', 'pxor xmm15, xmm8'):
             add(t)
+    # x87: undef carries X87 (an x87 case) and the C0-C3 bits to compare
+    C0, C1, C2, C3 = 0x100, 0x200, 0x400, 0x4000
+    fx = lambda t, cmp=0, adj=None, approx=False: out.append((t, X87 | cmp << 16, adj or 'x87', approx, None))   # noqa: E731
+    for t in ('fld st(1)', 'fld st(2)', f'fld {m(32)}', f'fld {m(64)}', f'fild {m(16)}', f'fild {m(32)}', f'fild {m(64)}',
+              'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldl2t', 'fldlg2', 'fldln2', 'fst st(2)', 'fstp st(1)', f'fst {m(32)}',
+              f'fst {m(64)}', f'fstp {m(32)}', f'fstp {m(64)}', f'fstp tbyte ptr [{b} + 8]', 'fxch st(1)', 'fxch st(2)',
+              'fchs', 'fabs', 'fsqrt', 'fscale', 'fxtract', 'fincstp', 'fdecstp', 'ffree st(1)', 'fninit', 'fnclex',
+              f'fnstcw {m(16)}', 'fnstsw ax', f'fnstsw {m(16)}'):
+        fx(t, 0x4700 if t.startswith(('fnstsw', 'fninit')) else 0)
+    fx(f'fld tbyte ptr [{b} + 8]', 0, 'm80')
+    fx(f'fldcw {m(16)}', 0, 'fcw')
+    for t in (f'fist {m(16)}', f'fist {m(32)}', f'fistp {m(16)}', f'fistp {m(32)}', f'fistp {m(64)}', 'frndint'):
+        fx(t, 0, 'rc')
+    for t in (f'fisttp {m(16)}', f'fisttp {m(32)}', f'fisttp {m(64)}'):
+        fx(t)
+    for op in ('fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr'):
+        for t in (f'{op} st, st(2)', f'{op} st(2), st', f'{op} {m(32)}', f'{op} {m(64)}', f'{op}p st(1), st', f'fi{op[1:]} {m(32)}', f'fi{op[1:]} {m(16)}'):
+            fx(t)
+    for t in ('fcom st(1)', 'fcomp st(2)', 'fcompp', f'fcom {m(32)}', f'fcomp {m(64)}', f'ficom {m(32)}', f'ficomp {m(16)}', 'ftst',
+              'fucom st(1)', 'fucomp st(1)', 'fucompp'):
+        fx(t, C0 | C2 | C3)
+    fx('fxam', C0 | C1 | C2 | C3)
+    for t in ('fcomi st, st(1)', 'fucomi st, st(2)', 'fcomip st, st(1)', 'fucomip st, st(1)'):
+        out.append((t, X87 | (OF | SF | AF), 'x87', False, None))
+    fx('fprem', C0 | C1 | C2 | C3); fx('fprem1', C0 | C1 | C2 | C3)
+    for t in ('fsin', 'fcos', 'fsincos', 'fptan', 'fpatan', 'f2xm1', 'fyl2x', 'fyl2xp1'):
+        fx(t, C2, 'x87trig' if t in ('fsin', 'fcos', 'fsincos', 'fptan') else 'x87small', True)
     return out
+
+
+X87 = 1 << 31
+
+
+def branches(mode):
+    """branch cases, encoded here (the target must sit at a fixed place in the slot): (name, undef, adj, approx,
+    (instruction bytes, target offset)). The target offset is where the x86 half puts its "taken" exit and the
+    lifted half a one-byte instruction."""
+    T = 36
+    out = []
+
+    def br(name, enc, adj='br', rel=None):
+        # rel: the size of the displacement at the end of enc, filled in to reach T
+        if rel:
+            L = len(enc) + rel
+            enc = bytes(enc) + (T - L).to_bytes(rel, 'little', signed=True)
+        out.append((name, 0, adj, False, (bytes(enc), T)))
+    for k, cc in enumerate(CCS):
+        br(f'j{cc} rel8', [0x70 + k], rel=1); br(f'j{cc} rel32', [0x0f, 0x80 + k], rel=4)
+    br('jmp rel8', [0xeb], rel=1); br('jmp rel32', [0xe9], rel=4)
+    br('loop', [0xe2], 'cx', 1); br('loope', [0xe1], 'cx', 1); br('loopne', [0xe0], 'cx', 1)
+    if mode == 32:
+        br('jecxz', [0xe3], 'cx', 1)
+    else:
+        br('jrcxz', [0xe3], 'cx', 1); br('jecxz', [0x67, 0xe3], 'cx', 1)
+        br('call rel32', [0xe8], rel=4)
+        # indirect: the state puts the target's address where the instruction reads it
+        br('jmp rax', [0xff, 0xe0], 'ind_rax'); br('call rax', [0xff, 0xd0], 'ind_rax')
+        br('jmp qword ptr [rbx + 8]', [0xff, 0x63, 0x08], 'ind_mem'); br('call qword ptr [rbx + 8]', [0xff, 0x53, 0x08], 'ind_mem')
+        br('ret', [0xc3], 'ind_ret'); br('ret 8', [0xc2, 0x08, 0x00], 'ind_ret')
+    return out
+
+
+def f80(v):
+    """a double as the x87 80-bit format"""
+    u = struct.unpack('<Q', struct.pack('<d', v))[0]
+    sg, e, fr = u >> 63, (u >> 52) & 0x7ff, u & ((1 << 52) - 1)
+    if e == 0x7ff:
+        m, e2 = (1 << 63) | (fr << 11), 0x7fff
+    elif e == 0:
+        if fr == 0:
+            m, e2 = 0, 0
+        else:
+            sh = 53 - fr.bit_length()            # shift that brings the top set bit to bit 52
+            m, e2 = (fr << (11 + sh)), 1 - 1023 + 16383 - sh
+    else:
+        m, e2 = (1 << 63) | (fr << 11), e - 1023 + 16383
+    return struct.pack('<QH', m, e2 | sg << 15)
+
+
+X87_SPECIAL = [float('inf'), float('-inf'), float('nan'), 0.0, -0.0, 1e300, -1e-310, 0.5, -3.0]
+
+
+def x87val(rnd, s, adj):
+    k = s % 4
+    if adj == 'x87trig':   # within the range where the x87's and libm's reductions agree
+        return rnd.uniform(-3.0, 3.0)
+    if adj == 'x87small':  # f2xm1 needs |x| <= 1; fyl2x, fyl2xp1 and fpatan take these too
+        return rnd.uniform(-0.9, 0.9) if k else rnd.uniform(0.01, 0.9)
+    if k == 0: return rnd.uniform(-1000, 1000)
+    if k == 1: return float(rnd.randint(-20, 20))
+    if k == 2: return rnd.choice(X87_SPECIAL)
+    return rnd.uniform(-10, 10)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -199,7 +292,7 @@ def xval(rnd, s):
     return bytes(rnd.getrandbits(8) for _ in range(16))
 
 
-def states(mode, adj, rnd):
+def states(mode, adj, rnd, taddr=0):
     B = BUF[mode]
     mask = 0xffffffff if mode == 32 else 0xffffffffffffffff
     out = []
@@ -238,16 +331,33 @@ def states(mode, adj, rnd):
             x[2] = struct.pack('<Q', s * 3 % 70) + x[2][8:]   # shift counts below and past the lane width
         if mode == 32:
             x[8:] = [b'\x00' * 16] * 8
-        out.append((r, fl, 0x1f80, x, bytes(mem)))
+        # x87: three values on the stack (ST0-ST2), the rest empty, at one of three tops
+        top = (5, 6, 2)[s % 3]; tag = [1] * 8; st = [0.0] * 8
+        for i in range(3):
+            tag[(top + i) & 7] = 0; st[(top + i) & 7] = x87val(rnd, s + i, adj)
+        fcw = 0x27f | ((s % 4) << 10 if adj == 'rc' else 0)
+        if adj == 'fcw':
+            struct.pack_into('<H', mem, 136, 0x27f | (s % 4) << 10)
+        if adj == 'm80':
+            mem[136:146] = f80(x87val(rnd, s, None))
+        if adj == 'cx':
+            r[1] = (0, 1, 2, 3, 0x100000000, 0x100000001, 0xffffffff, rnd.getrandbits(64))[s % 8] & mask
+        if adj == 'ind_rax':
+            r[0] = taddr
+        if adj == 'ind_mem':
+            struct.pack_into('<Q', mem, 136, taddr)
+        if adj == 'ind_ret':
+            struct.pack_into('<Q', mem, 448, taddr)
+        out.append((r, fl, 0x1f80, x, bytes(mem), (top, fcw, 0, tag, st)))
     return out
 
 
 def pack_state(st):
-    r, fl, mx, x, mem = st
-    return struct.pack('<16QQII', *r, fl, mx, 0) + b''.join(x) + mem
+    r, fl, mx, x, mem, (top, fcw, fsw, tag, fst) = st
+    return struct.pack('<16QQII', *r, fl, mx, 0) + b''.join(x) + mem + struct.pack('<IHH8B8d', top, fcw, fsw, *tag, *fst)
 
 
-SSZ = 16 * 8 + 8 + 8 + 256 + MEM
+SSZ = 16 * 8 + 8 + 8 + 256 + MEM + 80
 RSZ = SSZ + 8
 
 
@@ -255,8 +365,9 @@ def unpack_result(b):
     r = struct.unpack_from('<16QQII', b, 0)
     x = [b[144 + 16 * k:160 + 16 * k] for k in range(16)]
     mem = b[400:400 + MEM]
-    fault = struct.unpack_from('<I', b, SSZ)[0]
-    return list(r[:16]), r[16], r[17], x, mem, fault
+    f = struct.unpack_from('<IHH8B8d', b, 400 + MEM)
+    fault, path = struct.unpack_from('<II', b, SSZ)
+    return list(r[:16]), r[16], r[17], x, mem, fault, (f[0], f[1], f[2], f[3:11], f[11:19]), path
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -317,24 +428,30 @@ class _PE:
 
 
 class _RW:
-    """what the lifter reads from a discovered module: one instruction per 64-byte slot, every slot an entry"""
-    def __init__(self, bits, code, lens, base):
+    """what the lifter reads from a discovered module: a case per 64-byte slot (its start an entry), with the
+    instructions at the given offsets in it (a branch case: the branch, a one-byte fall-through and target)"""
+    def __init__(self, bits, code, offs, base):
         self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32 if bits == 32 else capstone.CS_MODE_64)
         self.cs.detail = True
         self.pe = _PE(base, code)
         self.insns, self.entries, self.import_targets = {}, set(), ()
-        for k in range(len(lens)):
-            i = next(self.cs.disasm(code[64 * k:64 * k + 64], base + 64 * k, 1))
-            self.insns[64 * k] = i; self.entries.add(64 * k)
+        for k, os_ in enumerate(offs):
+            for o in os_:
+                a = 64 * k + o
+                self.insns[a] = next(self.cs.disasm(code[a:a + 64 - o], base + a, 1))
+            self.entries.add(64 * k)
 
 
 def main():
     work = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'cert')
     os.makedirs(work, exist_ok=True)
     rnd = random.Random(1)
-    all_cases = []   # (mode, text, undef, approx, run bytes, states)
+    all_cases = []   # (mode, text, undef, approx, run bytes, states, slot, taken offset)
+    CODE64 = 0x300100000   # where cert_x86 puts case k: CODE64 + 64 k (the lifted 64-bit cases use the same addresses)
+    n32 = 0
     for mode in (32, 64):
         cs = cases(mode)
+        brs = branches(mode)
         texts = [c[0] for c in cs]
         texts, lift_code = assemble(texts, mode, work, f'lift{mode}')
         texts, run_code = assemble(texts, 64, work, f'run{mode}') if mode == 32 else (texts, lift_code)
@@ -343,15 +460,26 @@ def main():
             assert texts2 == texts
         info = {c[0]: c for c in cs}
         d64 = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
-        lens = []
+        # the 64-bit cases are lifted at the addresses they run at in cert_x86 (a call pushes the same return address)
+        base = 0x400000 if mode == 32 else CODE64 + 64 * n32
+        lift = bytearray(lift_code[:64 * len(texts)].ljust(64 * len(texts), b'\xcc'))
+        offs, takens = [], []
         for k, t in enumerate(texts):
             i = next(d64.disasm(run_code[64 * k:64 * k + 64], 0, 1))
-            lens.append(i.size)
-            _, undef, adj, approx = info[t]
-            all_cases.append((mode, t, undef, approx, run_code[64 * k:64 * k + i.size], states(mode, adj, rnd), k))
-        # lift this width's cases
-        base = 0x400000 if mode == 32 else 0x140000000
-        rw = _RW(mode, lift_code, lens, base)
+            _, undef, adj, approx, _ = info[t]
+            all_cases.append((mode, t, undef, approx, run_code[64 * k:64 * k + i.size], states(mode, adj, rnd), k, 0))
+            offs.append([0]); takens.append(0)
+        for name, undef, adj, approx, (enc, T) in brs:
+            k = len(offs); a = base + 64 * k
+            slot = bytearray(b'\xcc' * 64); slot[:len(enc)] = enc; slot[len(enc)] = 0x90; slot[T] = 0x90
+            lift += slot
+            # the target's address as the x86 half runs it (an indirect branch reads it from a register or memory)
+            taddr = CODE64 + 64 * len(all_cases) + T
+            all_cases.append((mode, name, undef, approx, bytes(enc), states(mode, adj, rnd, taddr), k, T))
+            offs.append([0, len(enc), T]); takens.append(a + T)
+        texts = texts + [b[0] for b in brs]
+        lift_code = bytes(lift)
+        rw = _RW(mode, lift_code, offs, base)
         lf = Lifter(rw, mode)
         out = os.path.join(work, f'a64_{mode}')
         files = lf.emit(f'c{mode}', out)
@@ -360,6 +488,7 @@ def main():
             f.write('static void (*const cert_fn[])(cpu_t *) = {' + ', '.join(lf.B(64 * k) for k in range(len(texts))) + '};\n')
             f.write('static const uint64_t cert_next[] = {' + ', '.join(
                 f'{base + 64 * k + rw.insns[64 * k].size:#x}ull' for k in range(len(texts))) + '};\n')
+            f.write('static const uint64_t cert_taken[] = {' + ', '.join(f'{t:#x}ull' for t in takens) + '};\n')
         rt = os.path.join(HERE, 'runtime', 'arm64')
         cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', '-I', out, '-I', rt,
                os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
@@ -368,10 +497,12 @@ def main():
         if r.returncode:
             raise SystemExit(r.stderr[-3000:])
         print(f'{mode}-bit: {len(texts)} forms lifted' + (f' ({sum(len(v) for v in lf.unimpl.values())} not lifted)' if lf.unimpl else ''))
+        if mode == 32:
+            n32 = len(all_cases)
     with open(os.path.join(work, 'cases.bin'), 'wb') as f:
         f.write(struct.pack('<III', 0x54524543, len(all_cases), NST))
-        for mode, t, undef, approx, code, sts, k in all_cases:
-            f.write(struct.pack('<II', mode, len(code)) + code.ljust(64, b'\xcc'))
+        for mode, t, undef, approx, code, sts, k, T in all_cases:
+            f.write(struct.pack('<IIII', mode, len(code), T, 0) + code.ljust(64, b'\xcc'))
             for st in sts:
                 f.write(pack_state(st))
     x86 = os.path.join(work, 'cert_x86')
@@ -387,7 +518,7 @@ def main():
     ar = {32: open(os.path.join(work, 'a32.bin'), 'rb').read(), 64: open(os.path.join(work, 'a64.bin'), 'rb').read()}
     seen = {32: 0, 64: 0}
     bad, unlifted, total = [], [], 0
-    for ci, (mode, t, undef, approx, code, sts, k) in enumerate(all_cases):
+    for ci, (mode, t, undef, approx, code, sts, k, T) in enumerate(all_cases):
         diffs = []
         for s in range(NST):
             x = unpack_result(xr[(ci * NST + s) * RSZ:(ci * NST + s + 1) * RSZ])
@@ -400,8 +531,13 @@ def main():
         if diffs:
             (unlifted if all('not lifted' in d for _, d in diffs) else bad).append((mode, t, diffs))
     # the negative control: a result changed by one bit must be caught
-    x = unpack_result(xr[:RSZ]); y = list(x); y[0] = list(x[0]); y[0][0] ^= 1 << 7
+    x = unpack_result(xr[RSZ:2 * RSZ]); y = list(x); y[0] = list(x[0]); y[0][0] ^= 1 << 7
     assert compare(all_cases[0][0], x, tuple(y), 0, False), 'the comparison misses a changed register'
+    y = list(x); y[7] = 1 - x[7]
+    assert compare(all_cases[0][0], x, tuple(y), 0, False), 'the comparison misses a branch that went the other way'
+    y = list(x); top, fcw, fsw, tag, st = x[6]; st = list(st); j = next(j for j in range(8) if not tag[j]); st[j] = st[j] * 2 + 1
+    y[6] = (top, fcw, fsw, tag, st)
+    assert compare(all_cases[0][0], x, tuple(y), 0, False), 'the comparison misses a changed x87 register'
     for mode, t, diffs in bad:
         s, d = diffs[0]
         print(f'DIFF ({mode}-bit) {t}: {len(diffs)}/{NST} states; state {s}: {d}')
@@ -409,15 +545,15 @@ def main():
         print(f'NOT LIFTED ({mode}-bit) {t}')
     n = len(all_cases)
     print(f'{n} forms x {NST} states = {total} runs: {n - len(bad) - len(unlifted)} forms identical, {len(bad)} differ, {len(unlifted)} not lifted')
-    print('control: a changed register is caught')
+    print('control: a changed register, a branch the other way and a changed x87 register are each caught')
     for k, (_, why) in KNOWN.items():
         print(f'not compared, {k}: {why}')
     return 1 if bad or unlifted else 0
 
 
 def compare(mode, x, a, undef, approx):
-    xr, xf, xm, xx, xmem, xfault = x
-    ar, af, am, ax, amem, afault = a
+    xr, xf, xm, xx, xmem, xfault, xs87, xpath = x
+    ar, af, am, ax, amem, afault, as87, apath = a
     if xfault or afault:
         if xfault == afault:
             return None
@@ -428,20 +564,39 @@ def compare(mode, x, a, undef, approx):
     for k in range(8 if mode == 32 else 16):
         if (xr[k] ^ ar[k]) & msk:
             out.append(f'{names[k]} {xr[k] & msk:#x} vs {ar[k] & msk:#x}')
-    fm = (ARITH | DF) & ~undef
+    if xpath != apath:
+        out.append(f'branch {"taken" if xpath else "not taken"} vs {"taken" if apath else "not taken"}')
+    out += cmp87(xs87, as87, (undef >> 16) & 0x4700 if undef & X87 else 0x4700, approx and bool(undef & X87))
+    fm = (ARITH | DF) & ~(undef & 0xffff)
     if (xf ^ af) & fm:
         out.append(f'flags {xf & fm:#x} vs {af & fm:#x} (bits {(xf ^ af) & fm:#x})')
     if (xm ^ am) & ~0x3f:
         out.append(f'mxcsr {xm:#x} vs {am:#x}')
     for k in range(8 if mode == 32 else 16):
         if xx[k] != ax[k]:
-            if approx and close(xx[k], ax[k]):
+            if approx and not undef & X87 and close(xx[k], ax[k]):
                 continue
             out.append(f'xmm{k} {xx[k][::-1].hex()} vs {ax[k][::-1].hex()}')
     if xmem != amem:
         o = next(i for i in range(MEM) if xmem[i] != amem[i])
         out.append(f'memory at +{o} {xmem[o]:02x} vs {amem[o]:02x}')
     return '; '.join(out) or None
+
+
+def cmp87(x, a, cmask, approx):
+    (xt, xc, xs, xtag, xst), (at, ac, as_, atag, ast) = x, a
+    out = []
+    if xt != at: out.append(f'x87 top {xt} vs {at}')
+    if xc != ac: out.append(f'fcw {xc:#x} vs {ac:#x}')
+    if (xs ^ as_) & cmask: out.append(f'C0-C3 {xs & cmask:#x} vs {as_ & cmask:#x}')
+    if tuple(xtag) != tuple(atag): out.append(f'x87 tags {"".join(map(str, xtag))} vs {"".join(map(str, atag))}')
+    for j in range(8):
+        if xtag[j] or atag[j]: continue
+        p, q = struct.pack('<d', xst[j]), struct.pack('<d', ast[j])
+        if p == q: continue
+        if approx and abs(xst[j] - ast[j]) <= 4 * 2 ** -52 * max(abs(xst[j]), abs(ast[j])): continue
+        out.append(f'ST({(j - xt) & 7}) {p[::-1].hex()} vs {q[::-1].hex()}')
+    return out
 
 
 def close(p, q):

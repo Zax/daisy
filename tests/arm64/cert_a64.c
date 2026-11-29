@@ -12,8 +12,9 @@
 #define BUF32 0x10000000ull
 #define BUF64 0x300000000ull
 #define MEM 512
-typedef struct { uint64_t r[16], fl; uint32_t mx, pad; uint8_t x[16][16]; uint8_t mem[MEM]; } state;
-typedef struct { state s; uint32_t fault, pad; } result;
+typedef struct { uint64_t r[16], fl; uint32_t mx, pad; uint8_t x[16][16]; uint8_t mem[MEM];
+                 uint32_t top; uint16_t fcw, fsw; uint8_t tag[8]; double st[8]; } state;   /* as cert_x86.c */
+typedef struct { state s; uint32_t fault, path; } result;
 enum { F_NONE, F_ILL, F_SEGV, F_DIV, F_UNLIFTED = 9, F_TRAP = 10, F_WRONG_NEXT = 20 };
 
 uint8_t *pe2_mem;
@@ -47,11 +48,12 @@ int main(int argc, char **argv) {
     sigaction(SIGSEGV, &a, 0); sigaction(SIGBUS, &a, 0); sigaction(SIGILL, &a, 0);
     uint32_t j = 0;
     for (uint32_t k = 0; k < ncase; k++) {
-        uint32_t m, len; uint8_t bytes[64];
-        if (fread(&m, 4, 1, f) != 1 || fread(&len, 4, 1, f) != 1 || fread(bytes, 1, 64, f) != 64) { fprintf(stderr, "cert_a64: short cases file\n"); return 2; }
+        uint32_t h[4]; uint8_t bytes[64];
+        if (fread(h, 4, 4, f) != 4 || fread(bytes, 1, 64, f) != 64) { fprintf(stderr, "cert_a64: short cases file\n"); return 2; }
+        uint32_t m = h[0];
         if (m != mode) { fseek(f, (long)(sizeof(state) * nst), SEEK_CUR); continue; }
         if (j >= CERT_N) { fprintf(stderr, "cert_a64: more cases than were lifted\n"); return 2; }
-        void (*fn)(cpu_t *) = cert_fn[j]; uint64_t next = cert_next[j]; j++;
+        void (*fn)(cpu_t *) = cert_fn[j]; uint64_t next = cert_next[j], taken = cert_taken[j]; j++;
         for (uint32_t s = 0; s < nst; s++) {
             state in; result r = {0}; static cpu_t c;
             if (fread(&in, sizeof in, 1, f) != 1) { fprintf(stderr, "cert_a64: short cases file\n"); return 2; }
@@ -59,7 +61,7 @@ int main(int argc, char **argv) {
             for (int i = 0; i < NGREG; i++) c.r[i] = (greg_t)in.r[i];
             c.fop = FOP(F_RAW, 2); c.fres = in.fl & FL_ARITH; c.df = (in.fl >> 10) & 1;
             c.mxcsr = in.mx; for (int i = 0; i < NXMM; i++) memcpy(&c.x[i], in.x[i], 16);
-            c.fcw = 0x37f; memset(c.ftag, 1, 8);
+            c.top = in.top & 7; c.fcw = in.fcw; c.fsw = in.fsw & 0x4700; memcpy(c.ftag, in.tag, 8); memcpy(c.st, in.st, 64);
             memcpy(mem, in.mem, MEM);
             g_fault = 0;
             if (!sigsetjmp(g_jb, 1)) {
@@ -69,7 +71,12 @@ int main(int argc, char **argv) {
                 r.s.fl = f_all(c.fop, c.fres, c.fa, c.fb, c.fcf) | 0x202u | c.df << 10;
                 r.s.mx = c.mxcsr; for (int i = 0; i < NXMM; i++) memcpy(r.s.x[i], &c.x[i], 16);
                 memcpy(r.s.mem, mem, MEM);
-                if (c.eip != (greg_t)next) r.fault = F_WRONG_NEXT;
+                r.s.top = c.top & 7; r.s.fcw = c.fcw; r.s.fsw = c.fsw & 0x4700; memcpy(r.s.tag, c.ftag, 8);
+                for (int k = 0; k < 8; k++) r.s.st[k] = c.ftag[k] ? 0 : c.st[k];
+                /* where it went: past the instruction, or (a branch) to its target; a lifted target is a one-byte
+                   instruction, so the transfer arrives at it (an indirect one) or just past it (a direct one) */
+                if (taken && (c.eip == (greg_t)taken || c.eip == (greg_t)taken + 1)) r.path = 1;
+                else if (!(c.eip == (greg_t)next || (taken && c.eip == (greg_t)next + 1))) r.fault = F_WRONG_NEXT;
             } else r.fault = g_fault;
             fwrite(&r, sizeof r, 1, o);
         }

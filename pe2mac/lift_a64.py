@@ -788,7 +788,7 @@ class Lifter:
 
     def i_fchs(self, i, o): return ['ST(0) = -ST(0);']
     def i_fabs(self, i, o): return ['ST(0) = fabs(ST(0));']
-    def i_fsqrt(self, i, o): return ['ST(0) = sqrt(ST(0));']
+    def i_fsqrt(self, i, o): return ['ST(0) = sse_sqrt(ST(0));']   # x86's NaN for the root of a negative
     def i_fsin(self, i, o): return ['ST(0) = sin(ST(0)); c->fsw &= ~0x400;']
     def i_fcos(self, i, o): return ['ST(0) = cos(ST(0)); c->fsw &= ~0x400;']
     def i_fsincos(self, i, o): return ['{ double v = ST(0); ST(0) = sin(v); fpush(c, cos(v)); c->fsw &= ~0x400; }']
@@ -796,12 +796,21 @@ class Lifter:
     def i_fpatan(self, i, o): return ['{ double v = atan2(ST(1), ST(0)); fpop(c); ST(0) = v; }']
     def i_frndint(self, i, o): return ['ST(0) = frnd(c, ST(0));']
     def i_fscale(self, i, o): return ['ST(0) = ldexp(ST(0), (int)trunc(ST(1)));']
-    def i_f2xm1(self, i, o): return ['ST(0) = exp2(ST(0)) - 1.0;']
-    def i_fyl2x(self, i, o): return ['{ double v = ST(1) * log2(ST(0)); fpop(c); ST(0) = v; }']
-    def i_fyl2xp1(self, i, o): return ['{ double v = ST(1) * log2(ST(0) + 1.0); fpop(c); ST(0) = v; }']
-    def i_fprem(self, i, o): return ['ST(0) = fmod(ST(0), ST(1)); c->fsw &= ~0x400;']
-    def i_fprem1(self, i, o): return ['ST(0) = remainder(ST(0), ST(1)); c->fsw &= ~0x400;']
-    def i_fxtract(self, i, o): return ['{ double v = ST(0); int e = 0; double f = frexp(v, &e); ST(0) = (double)(e - 1); fpush(c, f * 2.0); }']
+    # expm1 and log1p keep the precision near 0 that the x87 instructions exist for
+    def i_f2xm1(self, i, o): return ['ST(0) = sse_fix(expm1(ST(0) * M_LN2), ST(0), 0.0);']
+    def i_fyl2x(self, i, o): return ['{ double v = sse_fix(ST(1) * log2(ST(0)), ST(0), ST(1)); fpop(c); ST(0) = v; }']
+    def i_fyl2xp1(self, i, o): return ['{ double v = sse_fix(ST(1) * (log1p(ST(0)) / M_LN2), ST(0), ST(1)); fpop(c); ST(0) = v; }']
+    def i_fprem(self, i, o):
+        return ['{ double x = ST(0), y = ST(1), p; if (fprem_partial(x, y, &p)) { ST(0) = p; c->fsw = (uint16_t)((c->fsw & ~0x4700u) | 0x400u); } else {',
+                'ST(0) = sse_fix(fmod(x, y), x, y); c->fsw = (uint16_t)((c->fsw & ~0x4700u) | fprem_cc(x, y, 0)); } }']
+    def i_fprem1(self, i, o):
+        return ['{ double x = ST(0), y = ST(1), p; if (fprem_partial(x, y, &p)) { ST(0) = p; c->fsw = (uint16_t)((c->fsw & ~0x4700u) | 0x400u); } else {',
+                'ST(0) = sse_fix(remainder(x, y), x, y); c->fsw = (uint16_t)((c->fsw & ~0x4700u) | fprem_cc(x, y, 1)); } }']
+    def i_fxtract(self, i, o):
+        # 0: exponent -inf, significand 0; an infinity: +inf and itself; a NaN: itself twice
+        return ['{ double v = ST(0), ex, sg; if (v == 0) { ex = -INFINITY; sg = v; } else if (isinf(v)) { ex = INFINITY; sg = v; }',
+                'else if (v != v) { ex = sg = sse_fix(v, v, 0.0); } else { int e = 0; sg = frexp(v, &e) * 2.0; ex = (double)(e - 1); }',
+                'ST(0) = ex; fpush(c, sg); }']
 
     def fcompare(self, i, o, pops, integer=False):
         if not o: src = 'ST(1)'
@@ -828,8 +837,8 @@ class Lifter:
     i_fcompi, i_fucompi = i_fcomip, i_fucomip
 
     def i_fxam(self, i, o):
-        # C3 C2 C0: 101 empty, 001 nan, 011 infinity, 010 normal, 100 zero, 110 denormal; C1 = sign
-        return ['{ double v = ST(0); uint16_t cc = c->ftag[c->top] ? 0x4100 : isnan(v) ? 0x0100 : isinf(v) ? 0x0500 : v == 0 ? 0x4000 : fpclassify(v) == FP_SUBNORMAL ? 0x4400 : 0x0400;',
+        # C3 C2 C0: 101 empty, 001 nan, 011 infinity, 010 normal, 100 zero; C1 = sign
+        return ['{ double v = ST(0); uint16_t cc = c->ftag[c->top] ? 0x4100 : isnan(v) ? 0x0100 : isinf(v) ? 0x0500 : v == 0 ? 0x4000 : 0x0400;',   # no double is denormal in the x87's format
                 'if (signbit(v)) cc |= 0x200; c->fsw = (uint16_t)((c->fsw & ~0x4700u) | cc); }']
 
     def i_fnstsw(self, i, o):
@@ -974,10 +983,10 @@ class Lifter:
     def i_sqrtsd(self, i, o): return self.xscalar(o, 'g', 'sse_sqrt({s})', 8)
     def i_sqrtps(self, i, o): return self.xbin(o, ('f', 4), 'sse_sqrtf({s})')
     def i_sqrtpd(self, i, o): return self.xbin(o, ('g', 2), 'sse_sqrt({s})')
-    def i_rcpss(self, i, o): return self.xscalar(o, 'f', '1.0f / {s}', 4)
-    def i_rcpps(self, i, o): return self.xbin(o, ('f', 4), '1.0f / {s}')
-    def i_rsqrtss(self, i, o): return self.xscalar(o, 'f', '1.0f / sqrtf({s})', 4)
-    def i_rsqrtps(self, i, o): return self.xbin(o, ('f', 4), '1.0f / sqrtf({s})')
+    def i_rcpss(self, i, o): return self.xscalar(o, 'f', 'sse_rcp({s})', 4)
+    def i_rcpps(self, i, o): return self.xbin(o, ('f', 4), 'sse_rcp({s})')
+    def i_rsqrtss(self, i, o): return self.xscalar(o, 'f', 'sse_rsqrt({s})', 4)
+    def i_rsqrtps(self, i, o): return self.xbin(o, ('f', 4), 'sse_rsqrt({s})')
 
     def i_andps(self, i, o): return self.xbin(o, ('q', 2), '{d} & {s}')
     def i_andnps(self, i, o): return self.xbin(o, ('q', 2), '~{d} & {s}')

@@ -243,6 +243,34 @@ static inline float  sse_fixf(float r, float a, float b)    { return __builtin_e
 static inline double sse_fix(double r, double a, double b)  { return __builtin_expect(r != r, 0) ? sse_nan(a, b) : r; }
 static inline float  sse_sqrtf(float a)  { return sse_fixf(sqrtf(a), a, 0.0f); }
 static inline double sse_sqrt(double a)  { return sse_fix(sqrt(a), a, 0.0); }
+/* rcp/rsqrt: an input at or below the smallest normal counts as 0 (an infinity of its sign comes back), and a result
+   that would be denormal is 0, as on x86 */
+static inline float sse_rcp(float a) {
+    if (fabsf(a) < 0x1p-126f) return copysignf(INFINITY, a);
+    float r = 1.0f / a; return fabsf(r) < 0x1p-126f ? copysignf(0.0f, r) : r;
+}
+static inline float sse_rsqrt(float a) {
+    if (fabsf(a) < 0x1p-126f) return copysignf(INFINITY, a);
+    return sse_fixf(1.0f / sqrtf(a), a, 0.0f);
+}
+/* fprem/fprem1 when the exponents are 64 or more apart: one partial step, as the x87 does it (it reduces the
+   exponent difference by D - N with N = 32 + (D - 64) mod 32, measured under Rosetta and the same as QEMU's), C2 = 1
+   to say the program must run it again. Returns 0 when the full remainder applies. */
+static inline int fprem_partial(double x, double y, double *r) {
+    if (x != x || y != y || isinf(x) || isinf(y) || x == 0 || y == 0) return 0;
+    int d = ilogb(x) - ilogb(y);
+    if (d < 64) return 0;
+    *r = fmod(x, ldexp(y, d - (32 + (d - 64) % 32)));   /* exact: fmod is, and the scaling is a power of two */
+    return 1;
+}
+/* fprem/fprem1: the low three bits of the quotient go to C0 (bit 2), C3 (bit 1) and C1 (bit 0); C2 = 0, done */
+static inline uint16_t fprem_cc(double x, double y, int nearest) {
+    if (x != x || y != y || isinf(x) || y == 0) return 0;
+    int q = 0;
+    if (nearest) { (void)remquo(x, y, &q); q = q < 0 ? -q : q; }
+    else q = (int)trunc(fmod(fabs(x), 8.0 * fabs(y)) / fabs(y));
+    return (uint16_t)((q & 4 ? 0x100 : 0) | (q & 2 ? 0x4000 : 0) | (q & 1 ? 0x200 : 0));
+}
 static inline int32_t cvt_i32(double v, int trunc_, uint32_t mxcsr) {          /* out of range = 0x80000000, as x86 */
     if (!trunc_) { switch ((mxcsr >> 13) & 3) { case 0: v = nearbyint(v); break; case 1: v = floor(v); break; case 2: v = ceil(v); break; default: v = trunc(v); } }
     return v > -2147483649.0 && v < 2147483648.0 ? (int32_t)v : INT32_MIN;
