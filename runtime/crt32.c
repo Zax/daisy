@@ -517,6 +517,11 @@ CRT(swprintf) { FMTW(a[1], a + 2, 1); DONE(out_all(&o, a[0])); }     /* the old 
 CRT(_swprintf) { FMTW(a[1], a + 2, 1); DONE(out_all(&o, a[0])); }
 CRT(vswprintf) { FMTW(a[1], VA(2), 1); DONE(out_all(&o, a[0])); }
 CRT(_vswprintf) { FMTW(a[1], VA(2), 1); DONE(out_all(&o, a[0])); }
+/* user32's wsprintf family is the same formatter (Source's engine builds its paths with it) */
+CDECL(user32, wsprintfA) { FMTN(a[1], a + 2); DONE(out_all(&o, a[0])); }
+CDECL(user32, wsprintfW) { FMTW(a[1], a + 2, 1); DONE(out_all(&o, a[0])); }
+NATIVE(user32, wvsprintfA, 3) { FMTN(a[1], VA(2)); DONE(out_all(&o, a[0])); }
+NATIVE(user32, wvsprintfW, 3) { FMTW(a[1], VA(2), 1); DONE(out_all(&o, a[0])); }
 CRT(_snwprintf) { FMTW(a[2], a + 3, 1); DONE(out_legacy(&o, a[0], a[1], 0)); }
 CRT(_vsnwprintf) { FMTW(a[2], VA(3), 1); DONE(out_legacy(&o, a[0], a[1], 0)); }
 CRT(swprintf_s) { FMTW(a[2], a + 3, 1); DONE(out_s(&o, a[0], a[1])); }
