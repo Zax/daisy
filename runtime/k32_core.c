@@ -110,7 +110,9 @@ NATIVE(kernel32, VirtualProtect, 4) {
                are wrong: record the module, so its code pointers stay the program's own, and start again */
             extern const char *pe2_code_module(uint64_t); extern int pe2_learn_code_read(const char *);
             const char *mod = pe2_code_module(addr); const char *rs = getenv("PE2_CODE_READ_RESTARTS");
-            if (mod && (!rs || atoi(rs) < 8) && pe2_learn_code_read(mod)) {
+            /* a program that walks one module's code walks others without patching them (Reactive Drop reads a console
+               command handler's bytes for a global's address), so the whole program keeps original code pointers */
+            if (mod && (!rs || atoi(rs) < 8) && pe2_learn_code_read("*")) {
                 char n[8]; snprintf(n, sizeof n, "%d", rs ? atoi(rs) + 1 : 1); setenv("PE2_CODE_READ_RESTARTS", n, 1);
                 char exe[4096]; uint32_t el = sizeof exe;
                 fprintf(stderr, "pe2: the program reads the machine code of %s; restarting with that module's code pointers left as the program's own\n", mod);

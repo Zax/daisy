@@ -131,7 +131,8 @@ static int keep_code_ptrs(const char *name) {
         FILE *f = fopen(fn, "r"); if (f) { size_t n = fread(list, 1, sizeof list - 1, f); list[n] = 0; fclose(f); }
     }
     for (const char *l = list; *l; ) {
-        size_t n = strcspn(l, "\n"); if (n == strlen(name) && !strncasecmp(l, name, n)) return 1;
+        size_t n = strcspn(l, "\n");
+        if ((n == 1 && *l == '*') || (n == strlen(name) && !strncasecmp(l, name, n))) return 1;   /* "*": every module */
         l += n; if (*l) l++;
     }
     return 0;
