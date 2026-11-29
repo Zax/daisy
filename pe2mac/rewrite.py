@@ -527,10 +527,21 @@ class Rewriter:
             n = ops[0].imm if ops else 0
             return ['mov r11d, dword ptr [esp]', f'lea esp, [esp + {4 + n}]', 'jmp r11']
         if m == 'push':
+            # a segment register pushes the selector Windows gives a 32-bit program (code 0x1b, data 0x23, TEB 0x3b)
+            seg = {'cs': 0x1b, 'ds': 0x23, 'es': 0x23, 'ss': 0x23, 'fs': 0x3b, 'gs': 0}.get(self.operand(ops[0]))
+            if seg is not None:
+                return ['lea esp, [esp - 4]', f'mov dword ptr [esp], {seg}']
+            if ops[0].size == 2:
+                return [f'movzx r11d, {self.operand(ops[0])}', 'lea esp, [esp - 2]', 'mov word ptr [esp], r11w']
             if ops[0].size != 4:
                 raise ValueError('16-bit push')
             return [f'mov r11d, {self.operand(ops[0])}', 'lea esp, [esp - 4]', 'mov dword ptr [esp], r11d']
         if m == 'pop':
+            # segment registers are flat here: popping one only drops the selector
+            if self.operand(ops[0]) in ('ds', 'es', 'ss', 'fs', 'gs'):
+                return ['lea esp, [esp + 4]']
+            if ops[0].size == 2:
+                return ['movzx r11d, word ptr [esp]', 'lea esp, [esp + 2]', f'mov {self.operand(ops[0])}, r11w']
             if ops[0].size != 4:
                 raise ValueError('16-bit pop')
             return ['mov r11d, dword ptr [esp]', 'lea esp, [esp + 4]', f'mov {self.operand(ops[0])}, r11d']
