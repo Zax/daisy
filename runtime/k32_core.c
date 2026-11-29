@@ -3,6 +3,9 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/mach_vm.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -80,7 +83,44 @@ NATIVE(kernel32, VirtualFree, 3) {
     mmap(P(s), n, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
     return 1;
 }
-NATIVE(kernel32, VirtualProtect, 4) { if (a[3]) *(uint32_t *)P(a[3]) = 4; return 1; }
+/* A program that hooks another module patches its machine code: make 4 bytes writable, write a jump, restore the
+   protection. When the target is DAISY's rewritten code (a vtable entry leads there, so the program even parsed
+   x86-64 bytes as its own: Reactive Drop's client.dll redirecting a call inside engine.dll), the patch is
+   meaningless and the page is read-only. The page gets a private writable copy, the bytes are saved, and the
+   restoring call puts them back: the target runs unhooked instead of the program crashing. */
+static uintptr_t g_txt_lo, g_txt_hi;
+static struct { uint32_t addr, len; uint8_t *saved; } g_cp[16]; static pthread_mutex_t g_cpl = PTHREAD_MUTEX_INITIALIZER;
+static int in_own_code(uint32_t a, uint32_t n) {
+    if (!g_txt_hi) {
+        const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0); unsigned long sz = 0;
+        uint8_t *t = getsegmentdata(h, "__TEXT", &sz); g_txt_lo = (uintptr_t)t; g_txt_hi = (uintptr_t)t + sz;
+    }
+    return a >= g_txt_lo && (uintptr_t)a + n <= g_txt_hi;
+}
+NATIVE(kernel32, VirtualProtect, 4) {
+    uint32_t addr = a[0], len = a[1], np = a[2];
+    if (len && len <= 0x10000 && in_own_code(addr, len)) {
+        uint32_t lo = addr & ~0xfffu, hi = (addr + len + 0xfff) & ~0xfffu;
+        int wr = (np & 0xcc) != 0;   /* PAGE_READWRITE, WRITECOPY, EXECUTE_READWRITE, EXECUTE_WRITECOPY */
+        pthread_mutex_lock(&g_cpl);
+        int i; for (i = 0; i < 16 && !(g_cp[i].saved && g_cp[i].addr == addr && g_cp[i].len == len); i++) ;
+        if (wr && i == 16) {
+            for (i = 0; i < 16 && g_cp[i].saved; i++) ;
+            if (i < 16 && (g_cp[i].saved = malloc(len))) {
+                memcpy(g_cp[i].saved, (void *)(uintptr_t)addr, len); g_cp[i].addr = addr; g_cp[i].len = len;
+                kern_return_t kr = mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+                static int once; if (!once++) fprintf(stderr, "pe2: the program patches code at %#x, which is DAISY's own; the patch is undone when it restores the protection (kr %d)\n", addr, kr);
+            }
+        } else if (!wr && i < 16) {
+            memcpy((void *)(uintptr_t)addr, g_cp[i].saved, len); free(g_cp[i].saved); g_cp[i].saved = 0;
+            mach_vm_protect(mach_task_self(), lo, hi - lo, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+        }
+        pthread_mutex_unlock(&g_cpl);
+        if (a[3]) *(uint32_t *)P(a[3]) = wr ? 0x20 : 0x40;   /* old: EXECUTE_READ before, EXECUTE_READWRITE while patched */
+        return 1;
+    }
+    if (a[3]) *(uint32_t *)P(a[3]) = 4; return 1;
+}
 NATIVE(kernel32, VirtualQuery, 3) {
     uint32_t *m = P(a[1]); uint32_t page = a[0] & ~0xfffu;
     pthread_mutex_lock(&g_vl); resv *r = resv_find(a[0]); pthread_mutex_unlock(&g_vl);
