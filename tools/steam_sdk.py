@@ -57,7 +57,10 @@ OUTS = ('steam_gen.h', 'steam_structs.h')
 
 def main():
     kit = os.path.abspath(sys.argv[1]); w64 = os.path.join(kit, 'w64'); stamp = os.path.join(w64, 'steam_tables.commit')
-    if all(os.path.isfile(os.path.join(w64, o)) for o in OUTS) and os.path.isfile(stamp) and open(stamp).read().strip() == COMMIT:
+    # the stamp names the Proton commit and the generator itself, so a DAISY update that changes gen_steam.py remakes the tables
+    gen = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen_steam.py')
+    want = COMMIT + ' ' + hashlib.sha256(open(gen, 'rb').read()).hexdigest()[:16]
+    if all(os.path.isfile(os.path.join(w64, o)) for o in OUTS) and os.path.isfile(stamp) and open(stamp).read().strip() == want:
         print('OK (already made)'); return 0
     tmp = tempfile.mkdtemp(prefix='daisy-steam.')
     try:
@@ -75,7 +78,7 @@ def main():
         if r.returncode: print('FAILED: making the bridge tables: ' + (r.stderr.strip().splitlines() or ['?'])[-1]); return 1
         for o in OUTS:
             shutil.copy(os.path.join(tmp, 'out', 'w64', o), os.path.join(w64, o + '.t')); os.replace(os.path.join(w64, o + '.t'), os.path.join(w64, o))
-        with open(stamp + '.t', 'w') as f: f.write(COMMIT + '\n')
+        with open(stamp + '.t', 'w') as f: f.write(want + '\n')
         os.replace(stamp + '.t', stamp)
         print('OK'); return 0
     finally:

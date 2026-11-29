@@ -17,6 +17,17 @@ structs whose layout differs) is generated as "unsupported": it returns zero and
 import os, re, sys
 
 src, root = sys.argv[1], sys.argv[2]
+_sh = open(os.path.join(src, 'steamclient_structs_generated.h')).read()
+def zero_size(st, bits):
+    """bytes a not-bridged method may zero in the game's result: the smallest layout Proton has for the type (the plain
+    one and the w32_/w64_ ones). Writing more ran over the caller's frame: an 8-byte zero into a 2-byte
+    InputDigitalActionData_t wiped the saved ebp beside it and the game crashed on its way out of the frame."""
+    names = ([st] if re.search(r'\bstruct %s\b' % re.escape(st), _sh) else []) + \
+        sorted(set(re.findall(r'\bstruct (w%d_%s(?:_\w+)?)\b' % (bits, re.escape(st)), _sh)))
+    if not names: return '0'
+    e = f'sizeof({names[0]})'
+    for n in names[1:]: e = f'(sizeof({n}) < {e} ? sizeof({n}) : {e})'
+    return e
 
 PROTO = re.compile(r'^(.+?) __thiscall (winI\w+?)\((.*)\)$')
 VT = re.compile(r'__ASM_VTABLE\((winI\w+),(.*?)\);?\s*\n\s*(?:__ASM|\))', re.S)
@@ -136,7 +147,7 @@ for ver, v in st64:
         if k == 'X':
             body = f'st_unsup("{ver}", "{m}"); return ({rt})0;' if rt != 'void' else f'st_unsup("{ver}", "{m}");'
         elif k == 'sretX':
-            body = f'st_unsup("{ver}", "{m}"); memset(_ret, 0, sizeof({extra})); return _ret;'
+            body = f'st_unsup("{ver}", "{m}"); memset(_ret, 0, {zero_size(extra, 64)}); return _ret;'
         elif k == 'sret':
             body = f'{extra} r = ((({extra} (*)({mt}))ST_VT(self, {slot})))({args}); memcpy(_ret, &r, sizeof r); return _ret;'
         elif k == 'iface':
@@ -174,7 +185,7 @@ for ver, v in st32:
         nargs = (pop - 4) // 4
         head = f'NATIVE(st_{vid}, {m}, {nargs})'
         if not pl or pl[0] in ('X', 'sretX'):
-            zero = f'if (a[0]) memset(P(a[0]), 0, 8); return a[0];' if pl and pl[0] == 'sretX' else 'return 0;'
+            zero = f'if (a[0]) memset(P(a[0]), 0, {zero_size(pl[3], 32)}); return a[0];' if pl and pl[0] == 'sretX' else 'return 0;'
             o.append(f'{head} {{ st_unsup("{ver}", "{m}"); {zero} }}'); continue
         k, ret, ks, extra, _ = pl
         w = 1 if k == 'sret' else 0
