@@ -116,5 +116,5 @@ void pe2_pump_events(void) {}            /* the program's own message loop pumps
 void pe2_autoclick_frame(uint64_t f) { (void)f; }
 
 typedef WINAPI64 uint64_t (*cb4)(uint64_t, uint64_t, uint64_t, uint64_t);
-void d9_callback4(gp fn, gp a, gp b, gp c, gp d) { ((cb4)(uintptr_t)fn)(a, b, c, d); }
+void d9_callback4(gp fn, gp a, gp b, gp c, gp d) { ((cb4)A64_FN((void *)(uintptr_t)fn))(a, b, c, d); }
 uint64_t pe2_set_event_native(gp h) { static WINAPI64 int (*se)(void *); if (!se) se = w64_native_fn("KERNEL32.dll", "SetEvent"); return h && se ? se((void *)(uintptr_t)h) : 0; }

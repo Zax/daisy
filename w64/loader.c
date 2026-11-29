@@ -168,13 +168,13 @@ int w64_load(const w64_mod *m) {
         *(uint32_t *)td[2] = i;
         for (int k = 0; k < g_ntarr; k++) tls_fill(g_tarr[k], i);   /* threads made before this module loaded, the current one included */
         pthread_mutex_unlock(&g_tlsm);
-        for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))*cb)((void *)m->base, 1, 0);
+        for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, 1, 0);
     } else if (td) { pthread_mutex_unlock(&g_tlsm); fprintf(stderr, "w64: more than 64 modules with thread storage; this one gets none\n"); }
     if (g_nmods == 256) { fprintf(stderr, "w64: more than 256 modules\n"); abort(); }
     g_mods[g_nmods++] = m;
     hooks(m);
     int dll = (nt[22 / 4] >> 16) & 0x2000, ok = 1;
-    if (dll && m->entry) ok = ((WINAPI64 int (*)(void *, uint32_t, void *))(m->base + m->entry))((void *)m->base, 1, 0);
+    if (dll && m->entry) ok = ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, 1, 0);
     fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, n, miss, ok ? "ok" : "FAILED");
     return !ok;
 }
@@ -185,8 +185,8 @@ static void w64_thread_notify(uint32_t reason) {
         const w64_mod *m = g_mods[k];
         uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
         uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
-        if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))*cb)((void *)m->base, reason, 0);
-        if (((nt[22 / 4] >> 16) & 0x2000) && m->entry) ((WINAPI64 int (*)(void *, uint32_t, void *))(m->base + m->entry))((void *)m->base, reason, 0);
+        if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, reason, 0);
+        if (((nt[22 / 4] >> 16) & 0x2000) && m->entry) ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, reason, 0);
     }
 }
 /* A handle to one of our own (native) DLLs is the address of its name; a built module's handle is its base. */
@@ -212,7 +212,7 @@ const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a 
 int w64_argc; char **w64_argv; const w64_mod *w64_main;
 /* what a library may ask about the program while it loads */
 void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return; w64_argc = argc; w64_argv = argv; w64_main = m; static char a0[300]; const char *w64_exedir(void); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), m->name); if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }
-int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv); if (w64_load(m)) return 1; return ((WINAPI64 int (*)(void))(m->base + m->entry))(); }
+int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv); if (w64_load(m)) return 1; return ((WINAPI64 int (*)(void))A64_FN((void *)(m->base + m->entry)))(); }
 void *w64_find_native(const char *dll, const char *fn) { return find_native(dll, fn); }   /* 0 when there is none (wglGetProcAddress) */
 void *w64_proc_or_missing(const char *dll, const char *name) { void *f = find_native(dll, name); if (f) return f; char *w; asprintf(&w, "%s!%s", dll, name); return missing_stub(w); }
 void *w64_native_fn(const char *dll, const char *name) { return find_native(dll, name); }
