@@ -369,6 +369,19 @@ class Rewriter:
             pending = dropped_now
             if not progress:
                 break
+        # a relocation target that is also a compiler's function start (the standard prologue, right after padding or the
+        # return ending the function before it) is code even when the speculative decode refuses it: that decode runs on
+        # past a call that never returns into the data behind it. Codename CURE's launcher hands such a function to
+        # tier0 as a callback, and the call reached no rewritten code.
+        heads, b = (b'\x55\x8b\xec', b'\x8b\xff\x55\x8b\xec', b'\x55\x89\xe5'), pe.b
+        for c in list(pending):
+            o = pe.off(c)
+            if o is None or not o or not any(b.startswith(h, o) for h in heads): continue
+            if not (b[o - 1] in (0xcc, 0x90, 0xc3) or o >= 3 and b[o - 3] == 0xc2): continue
+            self.commit(self.decode_from(c)); self.entries.add(c); kept += 1; pending.remove(c)
+            while self.pending_calls:
+                todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
+                for d in todo: self.commit(self.decode_from(d)); self.entries.add(d)
         dropped = len(pending)
         # any address a relocation points at that ended up decoded (switch-table targets, callbacks found late)
         # must be reachable through the address map

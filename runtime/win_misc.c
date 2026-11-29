@@ -141,6 +141,7 @@ static char *wlow(uint32_t w) { if (!w) return 0; char *u = w2u(P(w)); char *l =
 NATIVE(advapi32, RegOpenKeyExW, 5) { char *s = wlow(a[1]); uint32_t b[5] = {a[0], A32(s), a[2], a[3], a[4]}; uint32_t r = (uint32_t)n_advapi32_RegOpenKeyExA(b); if (s) lo_free(s); return r; }
 NATIVE(advapi32, RegOpenKeyW, 3) { char *s = wlow(a[1]); uint32_t b[5] = {a[0], A32(s), 0, 0, a[2]}; uint32_t r = (uint32_t)n_advapi32_RegOpenKeyExA(b); if (s) lo_free(s); return r; }
 NATIVE(advapi32, RegCreateKeyExW, 9) { char *s = wlow(a[1]); uint32_t b[9]; memcpy(b, a, sizeof b); b[1] = A32(s); uint32_t r = (uint32_t)n_advapi32_RegCreateKeyExA(b); if (s) lo_free(s); return r; }
+NATIVE(advapi32, RegCreateKeyW, 3) { char *s = wlow(a[1]); uint32_t b[9] = {a[0], A32(s), 0, 0, 0, 0xf003f, 0, a[2], 0}; uint32_t r = (uint32_t)n_advapi32_RegCreateKeyExA(b); if (s) lo_free(s); return r; }
 NATIVE(advapi32, RegQueryValueExW, 6) {
     char *nm = a[1] ? w2u(P(a[1])) : 0;
     pthread_mutex_lock(&g_rl); reg_load();

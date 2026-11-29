@@ -844,3 +844,63 @@ NATIVE(kernel32, GetUserDefaultLocaleName, 2) {
     static const char s[] = "en-US"; uint16_t *o = P(a[0]); if (!o || a[1] < 6) { set_last_error(122); return 0; }
     for (int i = 0; i < 6; i++) o[i] = (uint8_t)s[i]; return 6;
 }
+
+/* DDE: wxWidgets programs open a DDE server for single-instance checks and file opening from the shell. There is no
+   other DDE program here, so the server starts and nothing ever connects to it. */
+NATIVE(user32, DdeInitializeW, 4) { *(uint32_t *)P(a[0]) = 1; return 0; }
+NATIVE(user32, DdeUninitialize, 1) { return 1; }
+NATIVE(user32, DdeCreateStringHandleW, 3) { return 1; }
+NATIVE(user32, DdeFreeStringHandle, 2) { return 1; }
+NATIVE(user32, DdeQueryStringW, 5) { if (a[2] && a[3]) *(uint16_t *)P(a[2]) = 0; return 0; }
+NATIVE(user32, DdeNameService, 4) { return 1; }
+NATIVE(user32, DdeConnect, 4) { return 0; }
+NATIVE(user32, DdeDisconnect, 1) { return 1; }
+NATIVE(user32, DdeClientTransaction, 8) { return 0; }
+NATIVE(user32, DdeCreateDataHandle, 7) { return 0; }
+NATIVE(user32, DdeFreeDataHandle, 1) { return 1; }
+NATIVE(user32, DdeGetData, 4) { return 0; }
+NATIVE(user32, DdePostAdvise, 3) { return 1; }
+NATIVE(user32, DdeGetLastError, 1) { return 0x400a; }   /* DMLERR_NO_CONV_ESTABLISHED */
+NATIVE(user32, ExitWindowsEx, 2) { return 0; }
+NATIVE(user32, WaitForInputIdle, 2) { return 0; }
+
+NATIVE(kernel32, ExpandEnvironmentStringsW, 3) {
+    /* %NAME% expands from the environment, anything else is copied */
+    char *s = w2u(P(a[0])), out[4096]; size_t o = 0;
+    for (const char *p = s; *p && o < sizeof out - 1; ) {
+        const char *e = *p == '%' ? strchr(p + 1, '%') : 0;
+        if (e && e > p + 1) { char nm[256]; size_t n = (size_t)(e - p - 1); if (n >= sizeof nm) n = sizeof nm - 1;
+            memcpy(nm, p + 1, n); nm[n] = 0; const char *v = getenv(nm);
+            if (v) { size_t k = strlen(v); if (k > sizeof out - 1 - o) k = sizeof out - 1 - o; memcpy(out + o, v, k); o += k; p = e + 1; continue; } }
+        out[o++] = *p++;
+    }
+    out[o] = 0; free(s);
+    uint32_t need = (uint32_t)o + 1;
+    if (a[1] && a[2] >= need) u2w(out, P(a[1]), a[2]);
+    return need;
+}
+NATIVE(kernel32, GetComputerNameW, 2) { uint32_t n = u2w("MAC", P(a[0]), *(uint32_t *)P(a[1])); *(uint32_t *)P(a[1]) = n; return 1; }
+NATIVE(kernel32, GetWindowsDirectoryW, 2) { const char *s = "C:\\WINDOWS"; if (a[1] <= strlen(s)) return strlen(s) + 1; return u2w(s, P(a[0]), a[1]); }
+NATIVE(kernel32, GetShortPathNameW, 3) {
+    char *s = w2u(P(a[0])); uint32_t need = (uint32_t)strlen(s) + 1, r = need;
+    if (a[1] && a[2] >= need) r = u2w(s, P(a[1]), a[2]);
+    free(s); return r;
+}
+/* win.ini has nothing in it: the caller's default comes back */
+NATIVE(kernel32, GetProfileStringW, 5) {
+    if (!a[3] || !a[4]) return 0;
+    char *d = a[2] ? w2u(P(a[2])) : strdup("");
+    uint32_t n = u2w(d, P(a[3]), a[4]); free(d); return n;
+}
+NATIVE(kernel32, GetSystemPowerStatus, 1) {   /* on mains power, no battery */
+    uint8_t *p = P(a[0]); p[0] = 1; p[1] = 128; p[2] = 255; p[3] = 0;
+    *(uint32_t *)(p + 4) = 0xffffffff; *(uint32_t *)(p + 8) = 0xffffffff; return 1;
+}
+NATIVE(kernel32, IsBadStringPtrA, 2) { return a[0] == 0; }
+NATIVE(kernel32, SetNamedPipeHandleState, 4) { return 1; }
+NATIVE(advapi32, GetUserNameW, 2) { uint32_t cap = *(uint32_t *)P(a[1]); if (cap < 7) { *(uint32_t *)P(a[1]) = 7; return 0; }
+    u2w("Player", P(a[0]), cap); *(uint32_t *)P(a[1]) = 7; return 1; }
+NATIVE(advapi32, LookupPrivilegeValueW, 3) { memset(P(a[2]), 0, 8); return 1; }
+NATIVE(advapi32, RegEnumKeyW, 4) { return 259; }        /* ERROR_NO_MORE_ITEMS, as RegEnumKeyExA */
+NATIVE(advapi32, RegEnumValueW, 8) { return 259; }
+NATIVE(kernel32, AreFileApisANSI, 0) { return 1; }

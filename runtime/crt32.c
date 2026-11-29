@@ -518,6 +518,7 @@ CRT(_swprintf) { FMTW(a[1], a + 2, 1); DONE(out_all(&o, a[0])); }
 CRT(vswprintf) { FMTW(a[1], VA(2), 1); DONE(out_all(&o, a[0])); }
 CRT(_vswprintf) { FMTW(a[1], VA(2), 1); DONE(out_all(&o, a[0])); }
 /* user32's wsprintf family is the same formatter (Source's engine builds its paths with it) */
+CRT(_wassert) { char *m = w2u(P(a[0])), *f = w2u(P(a[1])); fprintf(stderr, "pe2: assertion failed: %s (%s:%u)\n", m, f, a[2]); fflush(stderr); free(m); free(f); return 0; }
 CDECL(user32, wsprintfA) { FMTN(a[1], a + 2); DONE(out_all(&o, a[0])); }
 CDECL(user32, wsprintfW) { FMTW(a[1], a + 2, 1); DONE(out_all(&o, a[0])); }
 NATIVE(user32, wvsprintfA, 3) { FMTN(a[1], VA(2)); DONE(out_all(&o, a[0])); }
