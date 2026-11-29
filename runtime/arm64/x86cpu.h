@@ -241,6 +241,30 @@ static inline double sse_nan(double a, double b) {
 }
 static inline float  sse_fixf(float r, float a, float b)    { return __builtin_expect(r != r, 0) ? sse_nanf(a, b) : r; }
 static inline double sse_fix(double r, double a, double b)  { return __builtin_expect(r != r, 0) ? sse_nan(a, b) : r; }
+/* x87 fscale: ST(0) * 2^trunc(ST(1)). A NaN operand comes back quieted; 0 * 2^+inf and inf * 2^-inf are invalid; a
+   scale past any exponent saturates (the conversion of a huge or NaN ST(1) to int was undefined, and gave 0 on arm64) */
+static inline double x87_scale(double x, double y) {
+    if (x != x || y != y) return sse_nan(x, y);
+    if (isinf(y)) {
+        if (y > 0 ? x == 0 : isinf(x)) return sse_nan(0.0, 0.0);
+        return y > 0 ? copysign(INFINITY, x) : copysign(0.0, x);
+    }
+    double t = trunc(y); return ldexp(x, t > 100000 ? 100000 : t < -100000 ? -100000 : (int)t);
+}
+/* x87 multiply and divide with a denormal result: at 53-bit precision (precision control 2, what Windows programs set)
+   the x87 rounds the significand with its own wide exponent, and the store to a double rounds again into the denormal
+   range. A double operation rounds once, which can differ by one unit in the last place; scaling the operation into
+   the normal range and back rounds twice, as the x87 does. Only a denormal result takes the slow path. */
+static inline double x87_mul(uint16_t fcw, double a, double b) {
+    double r = a * b;
+    if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0) && (fcw >> 8 & 3) == 2) r = ((a * 0x1p600) * b) * 0x1p-600;
+    return r;
+}
+static inline double x87_div(uint16_t fcw, double a, double b) {
+    double r = a / b;
+    if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0) && (fcw >> 8 & 3) == 2) r = ((a * 0x1p600) / b) * 0x1p-600;
+    return r;
+}
 static inline float  sse_sqrtf(float a)  { return sse_fixf(sqrtf(a), a, 0.0f); }
 static inline double sse_sqrt(double a)  { return sse_fix(sqrt(a), a, 0.0); }
 /* rcp/rsqrt: an input at or below the smallest normal counts as 0 (an infinity of its sign comes back), and a result

@@ -94,6 +94,17 @@ def cases(mode):
         add(f'mov {a}, {s}'); add(f'mov {a}, {m(w)}'); add(f'mov {m(w)}, {a}'); add(f'mov {m(w)}, {im}')
         add(f'xchg {a}, {s}'); add(f'xchg {m(w)}, {a}')
         add(f'xadd {s}, {a}'); add(f'xadd {m(w)}, {a}')
+        # locked forms (capstone names them "lock <op>"): each must do what the plain form does, atomically
+        for op in 'add sub and or xor adc sbb'.split():
+            add(f'lock {op} {m(w)}, {a}', AF if op in ('and', 'or', 'xor') else 0)
+        for op in 'inc dec neg not'.split():
+            add(f'lock {op} {m(w)}')
+        add(f'lock xadd {m(w)}, {a}'); add(f'lock xchg {m(w)}, {a}')
+        add(f'lock cmpxchg {m(w)}, {c}', KNOWN['cmpxchg'][0]); add(f'lock cmpxchg {m(w)}, {c}', KNOWN['cmpxchg'][0], 'meq')
+        if w > 8:
+            for op in 'bts btr btc'.split():
+                # (an immediate bit offset: a register one reaches past the memory the states set up, as plain bts does)
+                add(f'lock {op} {m(w)}, 9', OF | SF | AF | PF)
         for t, adj in ((f'cmpxchg {s}, {c}', None), (f'cmpxchg {m(w)}, {c}', None), (f'cmpxchg {s}, {c}', 'equal'), (f'cmpxchg {m(w)}, {c}', 'meq')):
             add(t, KNOWN['cmpxchg'][0], adj)
         if w in (32, 64):
@@ -110,6 +121,7 @@ def cases(mode):
         add('cdqe'); add('cqo'); add('cmpxchg16b xmmword ptr [rbx + 16]'); add('cmpxchg16b xmmword ptr [rbx + 16]', 0, 'meq16')
     add('cbw'); add('cwde'); add('cwd'); add('cdq')
     add(f'cmpxchg8b qword ptr [{b} + 8]'); add(f'cmpxchg8b qword ptr [{b} + 8]', 0, 'meq8')
+    add(f'lock cmpxchg8b qword ptr [{b} + 8]'); add(f'lock cmpxchg8b qword ptr [{b} + 8]', 0, 'meq8')
     add(f'lea eax, [{b} + {"rcx" if mode == 64 else "ecx"}*4 + 8]'); add(f'lea ax, [{b} + 3]')
     if mode == 64:
         add('lea rax, [rbx + rcx*8 - 100]'); add('lea eax, [rbx + rcx*2 + 5]'); add('lea r9, [r10 + r11]')
@@ -526,6 +538,10 @@ def main():
             total += 1
             d = compare(mode, x, a, undef, approx)
             if d:
+                # an x87 difference names the inputs it came from (the stack as the state set it up)
+                if 'ST(' in d or 'x87' in d:
+                    top, fcw, _, tag, fst = sts[s][5]
+                    d += f' (input top {top}, fcw {fcw:#x}, tags {list(tag)}, st {[float.hex(v) for v in fst]})'
                 diffs.append((s, d))
         seen[mode] += 1
         if diffs:

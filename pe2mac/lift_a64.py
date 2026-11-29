@@ -309,6 +309,10 @@ class Lifter:
         if m == 'ret':
             n = ops[0].imm if ops else 0
             return [f'{{ {self.T} t = LD{8 * W}(M, {SP}); {SP} += {W + n}u;'] + self.go_ind('t') + ['}'], True
+        # capstone names a locked instruction "lock add" (and "xacquire lock add" with an HLE hint, which only
+        # hints): the handler is the plain one, which reads the prefix itself to make the access atomic
+        for pre in ('xacquire ', 'xrelease ', 'lock '):
+            if m.startswith(pre): m = m[len(pre):]
         h = getattr(self, 'i_' + m.replace(' ', '_'), None)
         if h is None:
             raise Unlifted(m)
@@ -361,6 +365,11 @@ class Lifter:
         if lock and not carry and kind in ('F_ADD', 'F_SUB', 'F_LOGIC'):
             fn = {'+': 'add', '-': 'sub', '&': 'and', '|': 'or', '^': 'xor'}[expr]
             out.append(f'{T} a = __atomic_fetch_{fn}(({CT[s]} *)MEM(ea), ({CT[s]})b, __ATOMIC_SEQ_CST); {T} r = a {expr} b;')
+        elif lock and carry:
+            ct, op = CT[s], ('+ ci' if expr == '+' else '- ci')
+            out.append(f'{ct} old = __atomic_load_n(({ct} *)MEM(ea), __ATOMIC_SEQ_CST), nw; '
+                       f'do nw = ({ct})(old {expr} ({ct})b {op}); while (!__atomic_compare_exchange_n(({ct} *)MEM(ea), &old, nw, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); '
+                       f'{T} a = old; {T} r = a {expr} b {op};')
         else:
             out.append(f'{T} a = {a}; {T} r = a {expr} b' + (' + ci' if carry and expr == '+' else ' - ci' if carry else '') + ';')
             if store:
@@ -399,10 +408,18 @@ class Lifter:
 
     def i_neg(self, i, o):
         pre, a, w = self.rmw(o[0])
+        if i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+            ct = CT[o[0].size]
+            return ['{'] + pre + [f'{ct} old = __atomic_load_n(({ct} *)MEM(ea), __ATOMIC_SEQ_CST); '
+                                  f'while (!__atomic_compare_exchange_n(({ct} *)MEM(ea), &old, ({ct})(0u - old), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); '
+                                  f'{self.T} b = old; {self.T} r = 0u - b;', self.setf('F_SUB', o[0].size, 'r', '0', 'b'), '}']
         return ['{'] + pre + [f'{self.T} b = {a}; {self.T} r = 0u - b;', w('r'), self.setf('F_SUB', o[0].size, 'r', '0', 'b'), '}']
 
     def i_not(self, i, o):
         pre, a, w = self.rmw(o[0])
+        if i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+            ct = CT[o[0].size]
+            return ['{'] + pre + [f'__atomic_fetch_xor(({ct} *)MEM(ea), ({ct})~0ull, __ATOMIC_SEQ_CST);', '}']
         return ['{'] + pre + [w(f'~{a}'), '}']
 
     def i_mul(self, i, o):
@@ -550,6 +567,11 @@ class Lifter:
         else:
             pre = [f'uint32_t k = (uint32_t){self.rd(o[1])} & {8 * s - 1}u;']
             a, w = self.rd(o[0]), (lambda v: self.wr(o[0], v))
+        if how and i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+            ct, fn = CT[s], {'s': 'or', 'r': 'and', 'c': 'xor'}[how]
+            v = f'~({ct})({one} << k)' if how == 'r' else f'({ct})({one} << k)'
+            return ['{'] + pre + [f'{T} a = __atomic_fetch_{fn}(({ct} *)MEM(ea), {v}, __ATOMIC_SEQ_CST); uint32_t bit = (uint32_t)(a >> k) & 1u;',
+                                  f'uint32_t fl = ({EFL} & ~FL_CF) | bit;', self.raw('fl'), '}']
         out = ['{'] + pre + [f'{T} a = {a}; uint32_t bit = (uint32_t)(a >> k) & 1u;']
         if how == 's': out.append(w(f'a | ({one} << k)'))
         if how == 'r': out.append(w(f'a & ~({one} << k)'))
@@ -790,7 +812,8 @@ class Lifter:
             dst, src = f'ST({self.reg(o[0].reg)[3]})', 'ST(0)'
         else:
             dst, src = 'ST(0)', f'ST({self.reg(o[0].reg)[3]})'
-        e = f'{src} {opn} {dst}' if rev else f'{dst} {opn} {src}'
+        x, y = (src, dst) if rev else (dst, src)
+        e = f'x87_mul(c->fcw, {x}, {y})' if opn == '*' else f'x87_div(c->fcw, {x}, {y})' if opn == '/' else f'{x} {opn} {y}'
         return [f'{{ double v = {e}; {dst} = v; }}'] + (['fpop(c);'] if pop else [])
 
     def i_fchs(self, i, o): return ['ST(0) = -ST(0);']
@@ -802,7 +825,7 @@ class Lifter:
     def i_fptan(self, i, o): return ['ST(0) = tan(ST(0)); fpush(c, 1.0); c->fsw &= ~0x400;']
     def i_fpatan(self, i, o): return ['{ double v = atan2(ST(1), ST(0)); fpop(c); ST(0) = v; }']
     def i_frndint(self, i, o): return ['ST(0) = frnd(c, ST(0));']
-    def i_fscale(self, i, o): return ['ST(0) = ldexp(ST(0), (int)trunc(ST(1)));']
+    def i_fscale(self, i, o): return ['ST(0) = x87_scale(ST(0), ST(1));']
     # expm1 and log1p keep the precision near 0 that the x87 instructions exist for
     def i_f2xm1(self, i, o): return ['ST(0) = sse_fix(expm1(ST(0) * M_LN2), ST(0), 0.0);']
     def i_fyl2x(self, i, o): return ['{ double v = sse_fix(ST(1) * log2(ST(0)), ST(0), ST(1)); fpop(c); ST(0) = v; }']
