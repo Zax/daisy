@@ -84,7 +84,12 @@ K(GetErrorMode, uint32_t, void) { return 0; }
 K(SetThreadErrorMode, int, uint32_t m, uint32_t *o) { if (o) *o = 0; return 1; }
 K(GetPriorityClass, uint32_t, void *p) { return 0x20; }
 K(GetThreadTimes, int, void *h, uint64_t *c, uint64_t *e, uint64_t *k, uint64_t *u) { uint64_t t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 100; *c = *e = 0; *k = 0; *u = t; return 1; }
+#ifdef __aarch64__
+#include <time.h>
+K(QueryThreadCycleTime, int, void *h, uint64_t *o) { *o = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); return 1; }
+#else
 K(QueryThreadCycleTime, int, void *h, uint64_t *o) { *o = __builtin_ia32_rdtsc(); return 1; }
+#endif
 K(K32GetProcessMemoryInfo, int, void *h, uint8_t *o, uint32_t n) { struct mach_task_basic_info i; mach_msg_type_number_t c = MACH_TASK_BASIC_INFO_COUNT; task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (void *)&i, &c); memset(o, 0, n); if (n < 72) return 0; *(uint32_t *)o = n; ((uint64_t *)o)[1] = i.resident_size_max; ((uint64_t *)o)[2] = i.resident_size; ((uint64_t *)o)[7] = i.resident_size; ((uint64_t *)o)[8] = i.resident_size_max; return 1; }
 K(QueryFullProcessImageNameW, int, void *h, uint32_t f, uint16_t *o, uint32_t *n) { uint32_t k = ((WINAPI64 uint32_t (*)(void *, uint16_t *, uint32_t))w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"))(0, o, *n); if (!k || k >= *n) { err(122); return 0; } *n = k; return 1; }
 K(GetWindowsDirectoryA, uint32_t, char *o, uint32_t n) { if (n > 10) strcpy(o, "C:\\Windows"); return 10; }

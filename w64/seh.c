@@ -149,6 +149,7 @@ __attribute__((noreturn)) void w64_unwind_ex(ctx_t *c0, uint64_t target, uint64_
         if (at) { REG(&prev, 0) = ret; if (r->code != 0x80000029) RIP(&prev) = ip; restore_ctx(&prev, r); }
     }
 }
+#ifndef __aarch64__   /* on arm64 the fault handler and these entry points are w64/a64glue.c's */
 /* Faults in Windows code become Windows exceptions on the faulting thread's own stack. */
 static struct sigaction g_old[32];
 static void on_signal(int s, siginfo_t *si, void *uc_) {
@@ -171,6 +172,7 @@ void w64_seh_init(void) {
     struct sigaction a = {0}; a.sa_sigaction = on_signal; a.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&a.sa_mask);
     int s[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP}; for (int i = 0; i < 5; i++) sigaction(s[i], &a, &g_old[s[i]]);
 }
+#endif
 W64(KERNEL32, RtlLookupFunctionEntry, const rtf *, uint64_t pc, uint64_t *base, void *h) { return lookup(pc, base); }
 W64(KERNEL32, RtlPcToFileHeader, void *, uint64_t pc, uint64_t *base) { const w64_mod *m = w64_mod_at(pc); *base = m ? m->base : 0; return (void *)*base; }
 W64(KERNEL32, RtlVirtualUnwind, uint64_t, uint32_t type, uint64_t base, uint64_t pc, const rtf *f, ctx_t *c, void **data, uint64_t *frame, void *p) { return vunwind(type, base, pc, f, c, data, frame); }

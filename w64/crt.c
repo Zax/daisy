@@ -280,7 +280,14 @@ C(iswdigit, int, uint16_t c) { return c >= '0' && c <= '9'; }
 C(_finite, int, double x) { return isfinite(x); }
 C(_isnan, int, double x) { return isnan(x); }
 C(_fpclass, int, double x) { int s = signbit(x) != 0; switch (fpclassify(x)) { case FP_NAN: return 2; case FP_INFINITE: return s ? 4 : 0x200; case FP_ZERO: return s ? 0x20 : 0x40; case FP_SUBNORMAL: return s ? 0x10 : 0x80; default: return s ? 8 : 0x100; } }
-C(_clearfp, uint32_t, void) { uint32_t m; __asm__("stmxcsr %0" : "=m"(m)); uint32_t o = m & 63; m &= ~63u; __asm__("ldmxcsr %0" : : "m"(m)); return (o & 1 ? 0x10 : 0) | (o & 4 ? 8 : 0) | (o & 8 ? 4 : 0) | (o & 16 ? 2 : 0) | (o & 32 ? 1 : 0); }
+#ifdef __aarch64__
+#define STMXCSR(m) ((m) = a64_cpu()->mxcsr)   /* the program's SSE status lives in its register file */
+#define LDMXCSR(m) (a64_cpu()->mxcsr = (m))
+#else
+#define STMXCSR(m) __asm__("stmxcsr %0" : "=m"(m))
+#define LDMXCSR(m) __asm__("ldmxcsr %0" : : "m"(m))
+#endif
+C(_clearfp, uint32_t, void) { uint32_t m; STMXCSR(m); uint32_t o = m & 63; m &= ~63u; LDMXCSR(m); return (o & 1 ? 0x10 : 0) | (o & 4 ? 8 : 0) | (o & 8 ? 4 : 0) | (o & 16 ? 2 : 0) | (o & 32 ? 1 : 0); }
 /* masks only: every float exception is masked on macOS and stays so; rounding is refused loudly */
 C(_controlfp, uint32_t, uint32_t v, uint32_t m) { if ((m & 0x300) && (v & 0x300)) { fprintf(stderr, "w64: _controlfp rounding mode not handled\n"); abort(); } return 0x9001f; }
 C(modf, double, double x, double *i) { return modf(x, i); }

@@ -4,6 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef __aarch64__
+#define A64_BUILD 1
+#else
+#define A64_BUILD 0
+#endif
 #include <pthread.h>
 #include <mach-o/getsect.h>
 #include <mach-o/dyld.h>
@@ -40,15 +45,21 @@ void w64_thread_attach(void) {
        across localtime/gmtime/ttyname/uselocale/libdispatch, gs:[0x30] and gs:[0x58] stay 0 the whole time,
        so Windows code owns them. gs:[0x60] is NOT ours: libdispatch parks a pointer there on first use, so we
        never write it. The PEB stays reachable the ABI way, through the self-pointer: gs:[0x30] -> TEB, TEB+0x60 -> PEB. */
-    pthread_setspecific(g_key, t); int w64_jit(void); if (w64_jit()) { __asm__ volatile("movq %0, %%gs:0x30; movq %1, %%gs:0x58" : : "r"(t), "r"(arr)); } w64_seh_thread();
+    pthread_setspecific(g_key, t); 
+#ifndef __aarch64__
+    int w64_jit(void); if (w64_jit()) { __asm__ volatile("movq %0, %%gs:0x30; movq %1, %%gs:0x58" : : "r"(t), "r"(arr)); }
+#endif
+    w64_seh_thread();
     w64_thread_notify(2);  /* DLL_THREAD_ATTACH: on the main thread g_nmods == 0 (modules load later), so only real new threads notify */
 }
 void w64_init(void) {
     if (pthread_key_create(&g_key, 0)) abort();
     w64_thread_attach(); w64_seh_init();
+#ifndef __aarch64__   /* lifted code reaches the TEB through its own gs: base, not the host's */
     /* the thunks read gs:[key*8]: prove that is where this macOS keeps the slot before any Windows code runs */
     uint64_t v; __asm__("movq %%gs:(%1), %0" : "=r"(v) : "r"((uint64_t)g_key * 8));
     if (v != (uint64_t)w64_teb()) { fprintf(stderr, "w64: thread slot is not at gs:[key*8]\n"); abort(); }
+#endif
 }
 static void *find_native(const char *dll, const char *fn) {
     if (!fn) return 0;
@@ -90,10 +101,14 @@ static void *missing_stub(const char *what) { if (g_nmiss == 4096) { fprintf(std
 static uint8_t *g_calls; static uint64_t g_calln;
 static WINAPI64 void calllog(const char *n, uint64_t ret) { uint64_t k = __atomic_fetch_add(&g_calln, 1, __ATOMIC_RELAXED); uint8_t *r = g_calls + (k & 0x3fffff) * 64; *(uint64_t *)r = k; uint8_t *tb = w64_teb(); *(uint32_t *)(r + 8) = tb ? *(uint32_t *)(tb + 0x48) : 0;   /* Mac threads (main queue) have no thread block */ *(uint64_t *)(r + 16) = ret; const char *e = strchr(n, '!'); e = e ? e + 1 : n; int i = 0; for (; e[i] && i < 39; i++) r[24 + i] = e[i]; r[24 + i] = 0; }
 /* W64_REGS=1: every call is also checked for the registers a Windows call must keep */
+#ifndef __aarch64__   /* the call checker and call log are x86-64 code (W64_REGS, W64_CALLS) */
 __asm__(".text\n.globl _w64_chk_in\n_w64_chk_in:\n"   /* r10 = name, r11 = function */
 " push %rax\n push %rcx\n push %rdx\n push %r8\n push %r9\n push %r11\n push %r15\n push %r14\n push %r13\n push %r12\n push %rdi\n push %rsi\n push %rbp\n push %rbx\n sub $0x80,%rsp\n movups %xmm4,0x60(%rsp)\n movups %xmm5,0x70(%rsp)\n movups %xmm0,0x20(%rsp)\n movups %xmm1,0x30(%rsp)\n movups %xmm2,0x40(%rsp)\n movups %xmm3,0x50(%rsp)\n"
 " mov %r10,%rcx\n lea 0x80(%rsp),%rdx\n call _w64_chk_enter\n movups 0x20(%rsp),%xmm0\n movups 0x30(%rsp),%xmm1\n movups 0x40(%rsp),%xmm2\n movups 0x50(%rsp),%xmm3\n movups 0x60(%rsp),%xmm4\n movups 0x70(%rsp),%xmm5\n add $0x80,%rsp\n pop %rbx\n pop %rbp\n pop %rsi\n pop %rdi\n pop %r12\n pop %r13\n pop %r14\n pop %r15\n pop %r11\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n pop %rax\n pop %r10\n pop %r11\n ret\n"
 ".globl _w64_chk_out\n_w64_chk_out:\n push %rax\n push %rax\n push %r15\n push %r14\n push %r13\n push %r12\n push %rdi\n push %rsi\n push %rbp\n push %rbx\n sub $0xb0,%rsp\n movups %xmm0,0x20(%rsp)\n movups %xmm1,0x30(%rsp)\n movups %xmm2,0x40(%rsp)\n movups %xmm3,0x50(%rsp)\n movups %xmm4,0x60(%rsp)\n movups %xmm5,0x70(%rsp)\n mov %rcx,0x80(%rsp)\n mov %rdx,0x88(%rsp)\n mov %r8,0x90(%rsp)\n mov %r9,0x98(%rsp)\n mov %r10,0xa0(%rsp)\n mov %r11,0xa8(%rsp)\n lea 0xb0(%rsp),%rcx\n call _w64_chk_leave\n movups 0x20(%rsp),%xmm0\n movups 0x30(%rsp),%xmm1\n movups 0x40(%rsp),%xmm2\n movups 0x50(%rsp),%xmm3\n movups 0x60(%rsp),%xmm4\n movups 0x70(%rsp),%xmm5\n mov 0x80(%rsp),%rcx\n mov 0x88(%rsp),%rdx\n mov 0x90(%rsp),%r8\n mov 0x98(%rsp),%r9\n mov 0xa0(%rsp),%r10\n mov 0xa8(%rsp),%r11\n add $0xb0,%rsp\n pop %rbx\n pop %rbp\n pop %rsi\n pop %rdi\n pop %r12\n pop %r13\n pop %r14\n pop %r15\n mov %rax,8(%rsp)\n pop %rax\n ret\n");
+#else
+uint8_t w64_chk_in[16], w64_chk_out[16];
+#endif
 extern uint8_t w64_chk_in[], w64_chk_out[];
 typedef struct { const char *n; uint64_t r[8], ret, sp; } chk; static __thread chk *g_ck; static __thread int g_ckn;
 /* W64_DUMP=<hooked name, e.g. prog.exe+0x2ca20b0>:<bytes>: at that function's first call, print the object its first
@@ -119,7 +134,7 @@ int w64_load(const w64_mod *m) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), imp = nt[(24 + 112 + 8) / 4], tls = nt[(24 + 112 + 72) / 4], dly = nt[(24 + 112 + 104) / 4], miss = 0, n = 0;
     if (nt[0] != 0x4550) { fprintf(stderr, "w64: %s is not mapped at %#llx\n", m->name, m->base); return 1; }
     *(uint64_t *)m->slot = (uint64_t)g_key * 8;
-    if (!g_calls && getenv("W64_CALLS")) { int fd = open(getenv("W64_CALLS"), O_RDWR | O_CREAT | O_TRUNC, 0644); ftruncate(fd, 256 << 20); g_calls = mmap(0, 256 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
+    if (!g_calls && getenv("W64_CALLS") && !A64_BUILD) { int fd = open(getenv("W64_CALLS"), O_RDWR | O_CREAT | O_TRUNC, 0644); ftruncate(fd, 256 << 20); g_calls = mmap(0, 256 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
     for (uint32_t *d = AT(m, imp, uint32_t); imp && d[3]; d += 5) {
         const char *dll = AT(m, d[3], char); uint64_t *t = AT(m, d[0] ? d[0] : d[4], uint64_t), *iat = AT(m, d[4], uint64_t);
         const w64_mod *from = 0; for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) from = g_mods[i];

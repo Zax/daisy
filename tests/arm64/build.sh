@@ -19,4 +19,11 @@ printf 'LIBRARY kernel32.dll\nEXPORTS\nExitProcess\nGetTickCount\n' > "$O/kernel
 "$W/llvm-dlltool" -m i386:x86-64 -d "$O/kernel64.def" -l "$O/kernel64.lib"
 "$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c con32.c -o "$O/con64.obj"
 "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/con64.exe" "$O/con64.obj" "$O/msvcrt64.lib" "$O/kernel64.lib"
+# the 64-bit runtime test: exceptions, longjmp, a thread, fibers, callbacks and floating point through natives
+printf 'LIBRARY msvcrt.dll\nEXPORTS\nprintf\nsprintf\npow\natan2\nfloor\nqsort\n_setjmp\nlongjmp\n__C_specific_handler\n' > "$O/msvcrt_seh.def"
+printf 'LIBRARY kernel32.dll\nEXPORTS\nRaiseException\nCreateThread\nWaitForSingleObject\nCloseHandle\nConvertThreadToFiber\nCreateFiber\nSwitchToFiber\nDeleteFiber\nExitProcess\n' > "$O/kernel_seh.def"
+"$W/llvm-dlltool" -m i386:x86-64 -d "$O/msvcrt_seh.def" -l "$O/msvcrt_seh.lib"
+"$W/llvm-dlltool" -m i386:x86-64 -d "$O/kernel_seh.def" -l "$O/kernel_seh.lib"
+"$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c seh64.c -o "$O/seh64.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/seh64.exe" "$O/seh64.obj" "$O/msvcrt_seh.lib" "$O/kernel_seh.lib"
 ls -la "$O"/*.exe

@@ -1,0 +1,282 @@
+/* The 64-bit runtime's machine layer on arm64: what seh.s, the gs: thunks and running the program's code in place do
+   on x86-64. Built only for arm64 (tools/daisy64.py --arch arm64).
+
+   - Each module's image is mapped at its own base address at start-up (arm64 programs are position independent, so
+     the image cannot be linked there), and the program's code runs as the lifted blocks of that module.
+   - a64_go is the dispatcher. An address is a lifted block, a function of ours (its thunk from tools/a64thunks.py
+     runs and the dispatcher returns to the caller), a missing import, or the end of a call from here.
+   - A call from here into the program (a64_call64) is a "level": it puts its arguments and an end marker on the
+     program's stack below the current stack pointer and dispatches until a return reaches the marker. Each level
+     keeps a host jump buffer, so an exception or longjmp can resume the program at any frame on the thread.
+   - Calls into the program not written through WCALL/GCALL (thread starts, DllMain, TLS callbacks, atexit) jump to
+     the program's pages, which are not executable: the fault handler turns the jump into the same level.
+   - Exceptions: seh.c's dispatcher and unwinder (plain C over the Windows CONTEXT) are used as they are; the parts
+     seh.s does in x86 assembly are done here on the register file. */
+#include "w64.h"
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#include <mach/mach_time.h>
+
+typedef struct { const w64_mod *m; const a64_mod64 *code; const uint8_t *img; } a64_reg;
+extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writes it into mods.c */
+__thread char *a64_va;
+
+/* ---------------------------------------------------------------- images */
+__attribute__((constructor(101))) static void map_images(void) {
+    if (!app_a64) return;
+    for (const a64_reg *r = app_a64; r->m; r++) {
+        /* a hint, never MAP_FIXED: a fixed mapping would silently replace whatever is there already */
+        uint64_t n = (r->m->size + 0x3fff) & ~0x3fffull;
+        void *p = mmap((void *)r->m->base, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p != (void *)r->m->base) { fprintf(stderr, "w64: %s: its address %#llx is taken\n", r->m->name, r->m->base); _exit(1); }
+        memcpy(p, r->img, r->m->size);
+    }
+}
+static const a64_reg *reg_at(uint64_t a) {
+    if (!app_a64) return 0;
+    for (const a64_reg *r = app_a64; r->m; r++) if (a - r->m->base < r->m->size) return r;
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the dispatcher's tables */
+typedef void (*blk_t)(cpu_t *);
+static blk_t block_at(uint64_t a) {
+    /* a small per-thread cache in front of the binary search: most transfers are returns to a few call sites */
+    static __thread struct { uint64_t a; blk_t f; } cache[4096];
+    unsigned h = (unsigned)((a >> 1) ^ (a >> 13)) & 4095;
+    if (cache[h].a == a && cache[h].f) return cache[h].f;
+    const a64_reg *r = reg_at(a); if (!r) return 0;
+    const a64_entry64 *m = r->code->map; uint32_t lo = 0, hi = r->code->count;
+    while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (m[mid].orig < a) lo = mid + 1; else hi = mid; }
+    if (lo == r->code->count || m[lo].orig != a) return 0;
+    cache[h].a = a; cache[h].f = m[lo].fn;
+    return m[lo].fn;
+}
+static const a64_thunk *g_thk; static unsigned long g_nthk;
+static int thk_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_thunk *)a)->fn, y = (uintptr_t)((const a64_thunk *)b)->fn; return x < y ? -1 : x > y; }
+static void thk_init(void) {
+    unsigned long n; const a64_thunk *t = (const void *)getsectiondata(&_mh_execute_header, "__DATA", "a64thk", &n);
+    a64_thunk *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_nthk = n / sizeof *t;
+    qsort(s, g_nthk, sizeof *s, thk_cmp); g_thk = s;
+}
+static const a64_thunk *thunk_at(uint64_t a) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, thk_init);
+    unsigned long lo = 0, hi = g_nthk;
+    while (lo < hi) { unsigned long mid = (lo + hi) / 2; if ((uint64_t)(uintptr_t)g_thk[mid].fn < a) lo = mid + 1; else hi = mid; }
+    return lo < g_nthk && (uint64_t)(uintptr_t)g_thk[lo].fn == a ? &g_thk[lo] : 0;
+}
+
+uint8_t w64_missing_tab[16 * 4096];              /* missing imports: addresses only, never run */
+uint8_t w64_tramp_ret[16];                       /* the end marker of an exception handler call (seh.c reads it) */
+static uint8_t a64_end[16], a64_fiber_end[16];   /* the end marker of any other call from here; a fiber's return */
+void w64_missing(uint32_t i); void w64_tend(uint32_t);
+__attribute__((noreturn)) void w64_raise(void *c, uint32_t code, uint32_t flags, uint32_t n, const uint64_t *p);
+__attribute__((noreturn)) void w64_unwind_ex(void *c0, uint64_t target, uint64_t ip, void *r, uint64_t ret);
+
+/* ---------------------------------------------------------------- threads */
+typedef struct level { struct level *up; jmp_buf jb; uint64_t entry_rsp; } level;
+static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t t_x0;
+cpu_t *a64_cpu(void) {
+    if (t_cpu) return t_cpu;
+    w64_thread_attach();
+    cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
+    /* the program's own stack: Windows' default reserve is 1 MB; 64 MB is reserved (pages are made on first use) */
+    uint64_t n = 64ull << 20; uint8_t *s = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (s == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread stack\n"); _exit(1); }
+    uint8_t *teb = w64_teb();
+    *(uint64_t *)(teb + 0x08) = (uint64_t)(s + n); *(uint64_t *)(teb + 0x10) = (uint64_t)s;   /* stack base and limit */
+    c->r[4] = (uint64_t)(s + n) - 64;
+    c->fsbase = (uint64_t)teb; c->mxcsr = 0x1f80; c->fcw = 0x27f;
+    for (int k = 0; k < 8; k++) c->ftag[k] = 1;
+    t_cpu = c;
+    return c;
+}
+
+void a64_go(cpu_t *c);
+/* one level: a call from here into the program (or to a function of ours by its address) */
+static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
+    cpu_t *c = a64_cpu(); cpu_t save = *c;
+    uint64_t sp = ((c->r[4] - 256) & ~15ull) - 8 * (uint64_t)(n > 4 ? (n + 1) & ~1 : 4);
+    for (int k = 4; k < n; k++) ST64(0, sp + 8 * k, args[k]);
+    sp -= 8; ST64(0, sp, (uint64_t)(uintptr_t)marker);
+    static const int reg[4] = {1, 2, 8, 9};
+    for (int k = 0; k < 4; k++) { c->r[reg[k]] = k < n ? args[k] : 0; memset(&c->x[k], 0, 16); if (k < n) c->x[k].q[0] = args[k]; }
+    c->r[4] = sp; c->eip = fn; c->depth++;
+    level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
+    setjmp(lv.jb);                               /* a resume (exception, longjmp) into this level comes back here */
+    a64_go(t_cpu);
+    t_lv = lv.up;
+    uint64_t rax = t_cpu->r[0]; t_x0 = t_cpu->x[0];
+    *t_cpu = save;
+    return rax;
+}
+uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args) { return run(fn, n, args, a64_end); }
+/* continue the program at the state in the register file, on whichever level holds that stack frame */
+static __attribute__((noreturn)) void resume(cpu_t *c) {
+    level *l = t_lv;
+    while (l && c->r[4] >= l->entry_rsp) l = l->up;
+    if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)c->r[4]); _exit(71); }
+    t_lv = l; longjmp(l->jb, 1);
+}
+
+/* ---------------------------------------------------------------- the dispatcher */
+static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
+    fprintf(stderr, "w64: no code at %#llx (rsp %#llx, return address %#llx)\n", (unsigned long long)a, (unsigned long long)c->r[4], (unsigned long long)LD64(0, c->r[4]));
+    fflush(0); _exit(73);
+}
+void a64_go(cpu_t *c) {
+    for (;;) {
+        uint64_t a = c->eip;
+        blk_t f = block_at(a);
+        if (f) MUSTTAIL return f(c);
+        if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
+        const a64_thunk *t = thunk_at(a);
+        if (t) { t->thunk(c); c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue; }
+        if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) {
+            w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16)); c->r[0] = 0;
+            c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue;
+        }
+        if (a == (uintptr_t)a64_fiber_end) { w64_tend(0); pthread_exit(0); }
+        no_code(c, a);
+    }
+}
+
+/* ---------------------------------------------------------------- the Windows CONTEXT */
+#define CTX_REG(x, k) (*(uint64_t *)((x) + 0x78 + 8 * (k)))
+#define CTX_RIP(x) (*(uint64_t *)((x) + 0xf8))
+static void to_ctx(const cpu_t *c, uint8_t *x, uint64_t rip, uint64_t rsp) {
+    memset(x, 0, 0x4d0);
+    *(uint32_t *)(x + 0x30) = 0x10000f; *(uint32_t *)(x + 0x34) = c->mxcsr;
+    *(uint16_t *)(x + 0x38) = 0x33; *(uint16_t *)(x + 0x42) = 0x2b;
+    *(uint32_t *)(x + 0x44) = f_all(c->fop, c->fres, c->fa, c->fb, c->fcf) | 0x202 | c->df << 10;
+    for (int k = 0; k < 16; k++) CTX_REG(x, k) = c->r[k];
+    CTX_REG(x, 4) = rsp; CTX_RIP(x) = rip;
+    *(uint16_t *)(x + 0x100) = c->fcw; *(uint32_t *)(x + 0x100 + 24) = c->mxcsr;
+    memcpy(x + 0x1a0, c->x, 256);
+}
+static void from_ctx(cpu_t *c, const uint8_t *x) {
+    for (int k = 0; k < 16; k++) c->r[k] = CTX_REG(x, k);
+    c->eip = CTX_RIP(x); c->mxcsr = *(const uint32_t *)(x + 0x34);
+    uint32_t fl = *(const uint32_t *)(x + 0x44);
+    c->fop = FOP(F_RAW, 2); c->fres = fl & FL_ARITH; c->fa = c->fb = 0; c->df = (fl >> 10) & 1;
+    memcpy(c->x, x + 0x1a0, 256);
+}
+/* a function of ours called by the program, which needs the program's registers rather than its arguments */
+#define RAW(nm) static void raw_##nm(cpu_t *c); void nm(void) { abort(); } \
+    __attribute__((used, section("__DATA,a64thk"))) static const a64_thunk r_##nm = {(void *)nm, raw_##nm, #nm}; static void raw_##nm(cpu_t *c)
+/* the caller's state after the call returns: what Windows' RtlCaptureContext and RaiseException record */
+static void caller_ctx(cpu_t *c, uint8_t *x) { to_ctx(c, x, LD64(0, c->r[4]), c->r[4] + 8); }
+RAW(w64_RtlCaptureContext) { caller_ctx(c, (uint8_t *)(uintptr_t)c->r[1]); }
+RAW(w64_RaiseException) {
+    uint8_t *x = aligned_alloc(16, 0x500); caller_ctx(c, x);
+    w64_raise(x, (uint32_t)c->r[1], (uint32_t)c->r[2], (uint32_t)c->r[8], (const uint64_t *)(uintptr_t)c->r[9]);
+}
+RAW(w64_RtlUnwindEx) {
+    uint8_t *x = aligned_alloc(16, 0x500); caller_ctx(c, x);
+    w64_unwind_ex(x, c->r[1], c->r[2], (void *)(uintptr_t)c->r[8], c->r[9]);
+}
+void w64_restore(void *x) { cpu_t *c = a64_cpu(); from_ctx(c, x); resume(c); }
+uint64_t w64_call_handler(uint64_t fn, const void *a, uint64_t b, void *cc, void *d, void *resume_ctx) {
+    const uint64_t args[6] = {(uintptr_t)a, b, (uintptr_t)cc, (uintptr_t)d, 0, (uintptr_t)resume_ctx};
+    return run(fn, 6, args, w64_tramp_ret);
+}
+/* the Windows x64 jump buffer: frame, rbx, rsp, rbp, rsi, rdi, r12-r15, rip, mxcsr, fpu control, xmm6-15 */
+RAW(w64_setjmp) {
+    uint8_t *b = (uint8_t *)(uintptr_t)c->r[1]; static const int k[] = {3, 4, 5, 6, 7, 12, 13, 14, 15};
+    *(uint64_t *)b = c->r[2];
+    for (int i = 0; i < 9; i++) *(uint64_t *)(b + 8 + 8 * i) = c->r[k[i]];
+    *(uint64_t *)(b + 16) = c->r[4] + 8; *(uint64_t *)(b + 80) = LD64(0, c->r[4]);
+    *(uint32_t *)(b + 88) = c->mxcsr; *(uint16_t *)(b + 92) = c->fcw;
+    memcpy(b + 96, &c->x[6], 160);
+    c->r[0] = 0;
+}
+RAW(w64_longjmp) {
+    const uint8_t *b = (const uint8_t *)(uintptr_t)c->r[1]; static const int k[] = {3, 4, 5, 6, 7, 12, 13, 14, 15};
+    uint32_t v = (uint32_t)c->r[2];
+    for (int i = 0; i < 9; i++) c->r[k[i]] = *(const uint64_t *)(b + 8 + 8 * i);
+    c->mxcsr = *(const uint32_t *)(b + 88); c->fcw = *(const uint16_t *)(b + 92);
+    memcpy(&c->x[6], b + 96, 160);
+    c->r[0] = v ? v : 1; c->eip = *(const uint64_t *)(b + 80);
+    resume(c);
+}
+
+/* ---------------------------------------------------------------- what lifted code calls */
+void a64_unimpl(cpu_t *c, greg_t a, const char *what) {
+    const w64_mod *m = w64_mod_at(a);
+    fprintf(stderr, "w64: instruction not lifted at %#llx (%s+%#llx): %s\n", (unsigned long long)a, m ? m->name : "?", m ? (unsigned long long)(a - m->base) : 0ull, what);
+    (void)c; fflush(0); _exit(74);
+}
+void a64_trap(cpu_t *c, greg_t a, int kind) {
+    /* int3, ud2, a division fault: a Windows exception at that instruction, as the processor would raise it */
+    static const uint32_t code[] = {0x80000003, 0xc000001d, 0xc000001d, 0xc0000094};
+    uint32_t k = kind >= 0 && kind < 4 ? code[kind] : 0xc000001d;
+    if (kind == 0 && LD8(0, a) == 0xcd && LD8(0, a + 1) == 0x29) { fprintf(stderr, "w64: the program stopped itself (fast fail %llu) at %#llx\n", (unsigned long long)c->r[1], (unsigned long long)a); fflush(0); _exit(71); }
+    if (kind == 0 && LD8(0, a) != 0xcc) k = 0xc000001d;
+    if (kind == 1) { fprintf(stderr, "w64: a branch at %#llx leaves the program's code\n", (unsigned long long)a); fflush(0); _exit(72); }
+    uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, a, c->r[4]);
+    w64_raise(x, k, 0, 0, 0);
+}
+void a64_cpuid(cpu_t *c) {
+    /* what the lifter implements: SSE and SSE2 (with cmpxchg16b, popcnt and lzcnt, which it lifts too) */
+    uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
+    if (leaf == 0) { a = 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
+    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 13 | 1u << 23; d = 0x07808111 | 1u << 24 | 1u << 25 | 1u << 26; }
+    else if (leaf == 0x80000000) a = 0x80000001;
+    else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
+    c->r[0] = a; c->r[3] = b; c->r[1] = cx; c->r[2] = d;
+}
+uint64_t a64_rdtsc(void) { return mach_absolute_time(); }
+void a64_fx(cpu_t *c, int op) { (void)op; a64_unimpl(c, c->eip, "x87 operation"); }
+
+/* ---------------------------------------------------------------- fibers: a fiber is a saved register file */
+void *a64_fiber_new(uint64_t top, uint64_t fn, uint64_t arg) {
+    cpu_t *f; if (posix_memalign((void **)&f, 64, sizeof *f)) return 0;
+    *f = *a64_cpu();
+    uint64_t sp = (top - 0x40) & ~15ull;
+    ST64(0, sp - 8, (uintptr_t)a64_fiber_end); ST64(0, sp - 16, fn);
+    f->r[4] = sp - 16; f->r[1] = arg;            /* the switch "returns" into fn, whose own return ends the thread */
+    return f;
+}
+/* called from SwitchToFiber's body: the dispatcher's return after it pops the new fiber's return address */
+void a64_fiber_switch(void **save, void *to) {
+    cpu_t *c = a64_cpu();
+    if (!*save && posix_memalign(save, 64, sizeof *c)) abort();
+    memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c);
+}
+
+/* ---------------------------------------------------------------- calls into the program from typed pointers */
+uint64_t a64_fault_call(uint64_t fn, const uint64_t *x) { return run(fn, 8, x, a64_end); }
+double a64_fault_x0(void) { return t_x0.g[0]; }
+void a64_fault_tramp(void);
+__asm__(".text\n.p2align 2\n.globl _a64_fault_tramp\n_a64_fault_tramp:\n"
+        " stp x29, x30, [sp, #-16]!\n mov x29, sp\n sub sp, sp, #64\n"
+        " stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
+        " mov x0, x16\n mov x1, sp\n bl _a64_fault_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
+        " add sp, sp, #64\n ldp x29, x30, [sp], #16\n ret\n");
+static struct sigaction g_prev[32];
+static void on_fault(int s, siginfo_t *si, void *uc_) {
+    ucontext_t *uc = uc_; uint64_t pc = uc->uc_mcontext->__ss.__pc;
+    if ((uint64_t)(uintptr_t)si->si_addr == pc && reg_at(pc)) {
+        /* a jump to the program's code from ours: run it as a call from here, then return where the jump would */
+        uc->uc_mcontext->__ss.__x[16] = pc; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_tramp;
+        return;
+    }
+    const w64_mod *m = t_cpu ? w64_mod_at(t_cpu->eip) : 0;
+    fprintf(stderr, "w64: fault (signal %d) at %#llx, address %p; the program was last dispatched at %#llx (%s+%#llx)\n", s,
+            (unsigned long long)pc, si->si_addr, t_cpu ? (unsigned long long)t_cpu->eip : 0ull, m ? m->name : "?", m && t_cpu ? (unsigned long long)(t_cpu->eip - m->base) : 0ull);
+    fflush(0);
+    sigaction(s, &g_prev[s], 0);
+}
+void w64_seh_thread(void) { stack_t ss = {malloc(65536), 65536, 0}; sigaltstack(&ss, 0); }
+void w64_seh_init(void) {
+    struct sigaction a = {0}; a.sa_sigaction = on_fault; a.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&a.sa_mask);
+    int s[] = {SIGSEGV, SIGBUS}; for (int i = 0; i < 2; i++) sigaction(s[i], &a, &g_prev[s[i]]);
+}

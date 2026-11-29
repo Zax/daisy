@@ -19,13 +19,23 @@ static int wl(const uint16_t *s) { int n = 0; while (s[n]) n++; return n; }
 /* ---- fibers: each has its own stack; the switch saves what a Windows call must keep */
 typedef struct fib { void *sp, *base, *lo, *hi; H void (*f)(void *); void *arg; uint64_t seh; } fib;
 void w64_fib_switch(void **save, void *to);
+#ifdef __aarch64__
+/* a fiber is a saved register file of the program's (w64/a64glue.c): the switch swaps it, no host stack changes */
+void a64_fiber_switch(void **save, void *to); void *a64_fiber_new(uint64_t top, uint64_t fn, uint64_t arg);
+#define w64_fib_switch(save, to) a64_fiber_switch((save), (to))
+#else
 __asm__(".text\n.globl _w64_fib_switch\n_w64_fib_switch:\n push %rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $8,%rsp\n stmxcsr (%rsp)\n fnstcw 4(%rsp)\n mov %rsp,(%rdi)\n mov %rsi,%rsp\n ldmxcsr (%rsp)\n fldcw 4(%rsp)\n add $8,%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n");
+#endif
 #define CURF (*(fib **)(w64_teb() + 0x20))
 static void fenter(void) { fib *f = CURF; f->f(f->arg); w64_tend(0); pthread_exit(0); }
 K(ConvertThreadToFiber, void *, void *a) { fib *f = calloc(1, sizeof *f); f->arg = a; uint8_t *t = w64_teb(); memcpy(&f->hi, t + 8, 8); memcpy(&f->lo, t + 16, 8); CURF = f; return f; }
 K(ConvertThreadToFiberEx, void *, void *a, uint32_t x) { return w_KERNEL32_ConvertThreadToFiber(a); }
 K(ConvertFiberToThread, int, void) { free(CURF); CURF = 0; return 1; }
-K(CreateFiber, void *, uint64_t n, void *fn, void *a) { if (n < 1 << 18) n = 1 << 18; n = (n + 0xffff) & ~0xffffull; fib *f = calloc(1, sizeof *f); if (posix_memalign(&f->base, 16384, n)) { free(f); err(8); return 0; } f->lo = f->base; f->hi = (char *)f->base + n; f->f = fn; f->arg = a; /* 11 slots, not 10: fenter must start with rsp = 8 mod 16 as after a call, or the first aligned spill faults (movaps in SwitchToFiber) */ uint64_t *s = (uint64_t *)f->hi - 11; memset(s, 0, 88); uint32_t mx = 0x1f80; uint16_t cw = 0x37f; memcpy(s, &mx, 4); memcpy((char *)s + 4, &cw, 2); s[7] = (uint64_t)fenter; f->sp = s; return f; }
+K(CreateFiber, void *, uint64_t n, void *fn, void *a) { if (n < 1 << 18) n = 1 << 18; n = (n + 0xffff) & ~0xffffull; fib *f = calloc(1, sizeof *f); if (posix_memalign(&f->base, 16384, n)) { free(f); err(8); return 0; } f->lo = f->base; f->hi = (char *)f->base + n; f->f = fn; f->arg = a; /* 11 slots, not 10: fenter must start with rsp = 8 mod 16 as after a call, or the first aligned spill faults (movaps in SwitchToFiber) */ uint64_t *s = (uint64_t *)f->hi - 11; memset(s, 0, 88); uint32_t mx = 0x1f80; uint16_t cw = 0x37f; memcpy(s, &mx, 4); memcpy((char *)s + 4, &cw, 2); s[7] = (uint64_t)fenter; f->sp = s;
+#ifdef __aarch64__
+    f->sp = a64_fiber_new((uint64_t)f->hi, (uint64_t)fn, (uint64_t)a);
+#endif
+    return f; }
 K(CreateFiberEx, void *, uint64_t c, uint64_t n, uint32_t fl, void *fn, void *a) { return w_KERNEL32_CreateFiber(n ? n : c, fn, a); }
 K(DeleteFiber, void, fib *f) { if (f == CURF) { w64_tend(0); pthread_exit(0); } free(f->base); free(f); }
 K(SwitchToFiber, void, fib *f) { fib *c = CURF; if (c == f) return; CURF = f; uint8_t *t = w64_teb(); memcpy(t + 8, &f->hi, 8); memcpy(t + 16, &f->lo, 8); w64_fib_switch(&c->sp, f->sp); }

@@ -6,10 +6,12 @@ import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the fol
 import sys, os, subprocess, shutil, hashlib
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H + '/pe2mac'); import pe64
 folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
-# --arch: only x86_64 so far. A 64-bit program's code is kept byte for byte and runs in place, which needs an x86-64
-# CPU (Rosetta on Apple silicon); native arm64 needs the lifter (pe2mac/lift_a64.py) in 64-bit mode, see docs/ARM64.md
-if opt('--arch', os.environ.get('DAISY_ARCH64', 'x86_64')) != 'x86_64':
-    raise SystemExit('daisy64: --arch ' + opt('--arch', os.environ.get('DAISY_ARCH64', '')) + ': 64-bit programs can only be built for x86_64 so far (docs/ARM64.md)')
+# --arch x86_64 (the default): the program's code is kept byte for byte and runs in place (Rosetta on Apple silicon).
+# --arch arm64: the code is lifted to arm64 (pe2mac/lift_a64.py), the runtime gets arm64 entry points made by
+# tools/a64thunks.py, and each image is mapped at its base when the app starts (w64/a64glue.c). See docs/ARM64.md.
+ARCH = opt('--arch', os.environ.get('DAISY_ARCH64', 'x86_64'))
+if ARCH not in ('x86_64', 'arm64'): raise SystemExit(f'daisy64: --arch {ARCH}: x86_64 or arm64')
+if ARCH == 'arm64' and os.environ.get('DAISY_HOST', 'local') != 'local': raise SystemExit('daisy64: --arch arm64 builds on this Mac only (DAISY_HOST=local)')
 skip = set(filter(None, opt('--skip').lower().split(','))); B = f'{H}/build/app_{name}'; shutil.rmtree(B, ignore_errors=True); os.makedirs(B + '/src')
 DATA = os.environ.get('DAISY_DATA') or os.path.join(os.path.dirname(H), 'pe2mac-data')
 SYS = os.environ.get('DAISY_SYS') or os.path.join(DATA, 'z64/sys'); NATIVE = ('api-ms-', 'ext-ms-', 'ucrtbase', 'msvcrt.', 'dbghelp', 'd3dcompiler', 'xinput', 'libgcc_s_seh-1.dll_')
@@ -44,19 +46,43 @@ for f in sorted(plug):
 order = [f for f in order if f != exe.lower()]; seen.discard(exe.lower()); visit(exe.lower()); order.remove(exe.lower()); order.append(exe.lower()); base = 0x200000000; regs = []
 def progress(stage, done, total): print('@P %s %.4f' % (stage, min(1.0, done / total) if total else 1.0), flush=True)   # read by app/convert.sh for the progress bar
 _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
+def a64_module(path, pfx, b):
+    """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
+    its base at start-up; the x86-64 build links it there instead)"""
+    sys.path.insert(0, H); from pe2mac import lift_a64
+    pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b)
+    bad = sum(len(v) for v in lf.unimpl.values())
+    print(f'{os.path.basename(path)}: base {pe.base:#x}, lifted {lf.stats["instructions"]} instructions in {lf.stats["blocks"]} blocks' + (f', {bad} not lifted: ' + ', '.join(f'{k} x{len(v)}' for k, v in sorted(lf.unimpl.items(), key=lambda kv: -len(kv[1]))[:8]) if bad else ''))
+    open(f'{B}/src/{pfx}.img', 'wb').write(bytes(pe.img[:pe.size]))
+    nm = os.path.basename(path).lower().encode('utf-8', 'surrogateescape') + b'\0'
+    with open(f'{B}/src/{pfx}.s', 'w') as f:
+        f.write(f'.section __DATA,__a64img\n.p2align 14\n.globl _{pfx}_img\n_{pfx}_img:\n.incbin "{pfx}.img"\n'
+                f'.section __DATA,__data\n.p2align 3\n_{pfx}_slot:\n.quad 0\n'
+                f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_mod\n_{pfx}_mod:\n.quad {pe.base:#x}, {pe.size:#x}, {pe.entry:#x}\n.quad _{pfx}_slot\n')
+        f.write('.byte %s\n' % ', '.join(str(c) for c in nm))
+    open(f'{B}/src/{pfx}.flags', 'w').write('\n')
 for i, f in enumerate(order):
     pe64.inspect(files[f]); p = pe64.PE64(files[f]); pfx = 'm%d' % i; b = None
     if f != exe.lower(): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
+    if ARCH == 'arm64': a64_module(files[f], pfx, b); regs.append(pfx); _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot); continue
     pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True); regs.append(pfx)
     s = open(f'{B}/src/{pfx}.s').read().replace(f'{B}/src/', ''); open(f'{B}/src/{pfx}.s', 'w').write(s)
     _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot)
-open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n')
+open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n'
+    + ('' if ARCH != 'arm64' else 'typedef struct { const w64_mod *m; const void *code; const uint8_t *img; } a64_reg;\n'
+       + ''.join(f'extern const char {r}a_mod[]; extern const uint8_t {r}_img[];\n' for r in regs)
+       + 'const a64_reg app_a64[] = {' + ''.join(f'{{&{r}_mod, {r}a_mod, {r}_img}}, ' for r in regs) + '{0}};\n'))
 _t = opt('--top') or folder; _s = os.path.relpath(folder, _t); _s = '' if _s == '.' else _s
 if '--plugin' in sys.argv:   # a VST 2 plug-in DLL: the helper its shim starts (tests/w64/plug_main.c)
     open(B + '/src/exe_main.c', 'w').write(open(H + '/tests/w64/plug_main.c').read())
 else: open(B + '/src/exe_main.c', 'w').write(('#define EXE_FRESH "%s"\n#define EXE_SUB "%s"\n#define EXE_ARGS "%s"\n#define EXE_JIT %d\nint w64_offline = %d;\n' % (opt('--fresh'), _s, opt('--args'), '--jit' in sys.argv, offline)) + open(H + '/tests/w64/exe_main.c').read().replace('../../w64/w64.h', 'w64/w64.h'))
 flags = ' '.join(open(f'{B}/src/{r}.flags').read().replace('\n', ' ') for r in regs); open(B + '/src/flags', 'w').write(flags)
 shutil.copytree(H + '/w64', B + '/src/w64')
+if ARCH == 'arm64':
+    shutil.copy(H + '/runtime/arm64/x86cpu.h', B + '/src/w64/x86cpu.h')
+    for _x in ('seh.s',): os.remove(B + '/src/w64/' + _x)   # x86-64 assembly; w64/a64glue.c does its work
+else:
+    os.remove(B + '/src/w64/a64glue.c')
 skip |= {'steamclient64.dll', 'steamclient.dll'}   # Steam's client is the bridge (w64/steam64.m), never the game's copy
 _steam = 'steam_api64.dll' in {f.lower() for f in os.listdir(folder)}
 if _steam:   # the bridge's tables are made on this Mac from Valve's own download (tools/steam_sdk.py), never shipped
@@ -103,8 +129,22 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
     # compile each source on its own, in parallel, so the progress bar can count them; then link
     os.chdir(L); shutil.rmtree('obj', ignore_errors=True); os.makedirs('obj')
     srcs = sorted([f'src/{f}' for f in os.listdir('src') if f.endswith(('.c', '.m')) or (f.startswith('m') and f.endswith('.s'))] + [f'src/w64/{f}' for f in os.listdir('src/w64') if f.endswith(('.c', '.s', '.m'))])
-    cc = ['clang', '-arch', 'x86_64', '-O1', '-g', f'-fdebug-prefix-map={L}=.', f'-ffile-prefix-map={L}=.', '-Wno-everything', '-I', 'src', '-Wa,-Isrc', '-c']
-    one = lambda f: subprocess.run(cc + [f, '-o', 'obj/' + f.replace('/', '_') + '.o'], capture_output=True, text=True)
+    cc = ['clang', '-arch', ARCH, '-O1', '-g', f'-fdebug-prefix-map={L}=.', f'-ffile-prefix-map={L}=.', '-Wno-everything', '-I', 'src', '-Wa,-Isrc', '-c']
+    if ARCH == 'arm64':
+        # each runtime source becomes its arm64 entry points plus itself (tools/a64thunks.py); lifted code is compiled too
+        def thunks(f):
+            o = f.rsplit('.', 1); o = o[0] + '.a64.' + o[1]
+            r = subprocess.run([sys.executable, '-I', H + '/tools/a64thunks.py', f, o, '-I', 'src', '-I', 'src/w64'], capture_output=True, text=True)
+            return f, o, r
+        with cf.ThreadPoolExecutor(os.cpu_count() or 4) as ex:
+            gen = list(ex.map(thunks, [f for f in srcs if f.endswith(('.c', '.m')) and not f.endswith('a64glue.c')]))
+        if any(r.returncode for _, _, r in gen): print('\n'.join((r.stdout + r.stderr).strip() for _, _, r in gen if r.returncode)); sys.exit('arm64 entry points could not all be made')
+        print('arm64 entry points:', sum(int(r.stdout.split()[1]) for _, _, r in gen if r.stdout.split()[1:2] and r.stdout.split()[1].isdigit()))
+        srcs = [o for _, o, _ in gen] + [f for f in srcs if f.endswith(('.s', 'a64glue.c'))]
+        srcs += sorted(f'src/{d}/{x}' for d in os.listdir('src') if d.endswith('_a64') for x in os.listdir(f'src/{d}') if x.endswith('.c'))
+    def one(f):
+        x = ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'] if '_a64/' in f else []
+        return subprocess.run(cc + x + [f, '-o', 'obj/' + f.replace('/', '_') + '.o'], capture_output=True, text=True)
     stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
     with cf.ThreadPoolExecutor(os.cpu_count() or 4) as ex:
         for f, r in zip(srcs, ex.map(one, srcs)):
@@ -112,7 +152,8 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
             if r.returncode: bad += [l for l in (r.stdout + r.stderr).splitlines() if 'error' in l][:5] or [f'{f}: compile failed']
     if bad: print('\n'.join(bad[:20])); sys.exit('compile failed')
     objs = ['obj/' + f.replace('/', '_') + '.o' for f in srcs]
-    r = subprocess.run(['clang', '-arch', 'x86_64', '-g', f'-Wl,-oso_prefix,{L}/', '-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w', '-Wl,-no_compact_unwind', '-Wl,-pagezero_size,0x10000', '-Wl,-image_base,0x100000000',
+    lk = ['-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w', '-Wl,-no_compact_unwind', '-Wl,-pagezero_size,0x10000', '-Wl,-image_base,0x100000000'] if ARCH == 'x86_64' else ['-Wl,-w']
+    r = subprocess.run(['clang', '-arch', ARCH, '-g', f'-Wl,-oso_prefix,{L}/'] + lk + [
                         '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'AudioToolbox', '-framework', 'GameController', '-o', 'bin'] + objs + open('src/flags').read().split(), capture_output=True, text=True)
     if r.returncode: print('\n'.join([l for l in (r.stdout + r.stderr).splitlines() if 'error' in l or 'Undefined' in l or '"_' in l or 'referenced from' in l][:20])); sys.exit('link failed')
     progress('compile', 1, 1); shutil.rmtree('obj', ignore_errors=True)

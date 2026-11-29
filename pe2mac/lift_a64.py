@@ -1189,16 +1189,37 @@ class Disc64:
     exports, relocated pointers into code (vtables, callbacks) and RIP-relative addresses of code (lea rcx, [func])
     are followed by recursive descent, which finds leaf functions that have no .pdata entry."""
 
-    def __init__(self, path):
+    def __init__(self, path, base=None):
         from pe2mac.pe64 import PE64
         self.pe = pe = PE64(path)
         if not pe.is64:
             raise SystemExit(f'{path}: not a 64-bit program')
+        if base and base != pe.base:
+            self.rebase(base)
         self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
         self.cs.detail = True
         self.insns, self.entries, self.problems = {}, set(), defaultdict(list)
         self.import_targets = ()
         self.code = [(va, va + sz) for _, va, sz, _, _, ch in pe.secs if ch & 0x20000000]
+
+    def rebase(self, base):
+        """move the image to base: every 64-bit relocation gets the difference (the lifted code then holds the new
+        addresses, and the image written for the runtime is this relocated one)"""
+        pe = self.pe
+        r, n = pe.dirs[5]
+        if not n:
+            raise SystemExit(f'{pe.path}: no relocations, cannot move it to {base:#x}')
+        delta, end = base - pe.base, r + n
+        while r < end:
+            pg, sz = struct.unpack_from('<II', pe.img, r)
+            if sz < 8: break
+            for k in range((sz - 8) // 2):
+                e = struct.unpack_from('<H', pe.img, r + 8 + 2 * k)[0]
+                t, a = e >> 12, pg + (e & 0xfff)
+                if t == 10: struct.pack_into('<Q', pe.img, a, (struct.unpack_from('<Q', pe.img, a)[0] + delta) & (2 ** 64 - 1))
+                elif t: raise SystemExit(f'{pe.path}: relocation type {t}')
+            r += sz
+        pe.base = base
 
     def in_code(self, rva):
         return any(a <= rva < b for a, b in self.code)
@@ -1235,6 +1256,29 @@ class Disc64:
                 rva += i.size
             end = None                  # the linear sweep covers the first range only
 
+    def scope_targets(self, begin, end, unwind):
+        img = self.pe.img
+        if unwind & 1 or unwind + 4 > len(img):
+            return []
+        flags, ncodes = img[unwind] >> 3, img[unwind + 2]
+        if not flags & 3:
+            return []
+        h = unwind + 4 + 2 * ((ncodes + 1) & ~1) + 4      # past the codes and the handler's address
+        if h + 4 > len(img):
+            return []
+        # the handler itself (often the import thunk of __C_specific_handler): the runtime calls it by this address
+        handler = struct.unpack_from('<I', img, h - 4)[0]
+        out = [handler] if self.in_code(handler) else []
+        n = struct.unpack_from('<I', img, h)[0]
+        if not 0 < n <= 64 or h + 4 + 16 * n > len(img):
+            return out
+        for k in range(n):
+            sb, se, filt, jump = struct.unpack_from('<IIII', img, h + 4 + 16 * k)
+            if not (begin <= sb < se <= end):
+                return out[:1]                          # not a scope table (a C++ handler's data, for one)
+            out += [x for x in (filt, jump) if x > 1 and self.in_code(x)]
+        return out
+
     def discover(self):
         pe = self.pe
         seeds = [pe.entry]
@@ -1260,6 +1304,11 @@ class Disc64:
         self.entries.update(b for b, _ in funcs)
         for b, e in funcs:
             self.decode(b, e)
+        # exception scopes (__C_specific_handler's table in each function's unwind data): the filter and the place
+        # an __except continues are reached only through the table, so they are entries too
+        for b, e, u in ([struct.unpack_from('<III', pe.img, pr + 12 * k) for k in range(psz // 12)] if pr else []):
+            for t in self.scope_targets(b, e, u):
+                self.entries.add(t); self.decode(t)
         for s in seeds:
             self.decode(s)
         # an int3 run between functions is padding the sweep decoded; it is still lifted (it traps if reached)
@@ -1317,7 +1366,7 @@ def lift(path, prefix, outdir, base=None):
     pe_off = struct.unpack_from('<I', b, 0x3c)[0] if b[:2] == b'MZ' else 0
     is64 = pe_off and struct.unpack_from('<H', b, pe_off + 24)[0] == 0x20b
     if is64:
-        rw = Disc64(path)
+        rw = Disc64(path, base)
         rw.discover()
         lf = Lifter(rw, 64)
     else:

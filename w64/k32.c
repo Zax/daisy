@@ -58,7 +58,11 @@ int w64_jit(void);
 K(TlsAlloc, uint32_t, void) { for (uint32_t i = 0; i < 1088; i++) if (!__sync_lock_test_and_set(&g_tlsu[i], 1)) { *tlsp(i, 1) = 0; return i; } err(259); return 0xffffffff; }
 K(TlsFree, int, uint32_t i) { if (i >= 1088) return 0; g_tlsu[i] = 0; return 1; }
 K(TlsGetValue, uint64_t, uint32_t i) { if (i >= 1088) { err(87); return 0; } err(0); uint64_t *p = tlsp(i, 0); return p ? *p : 0; }
-K(TlsSetValue, int, uint32_t i, uint64_t v) { if (i >= 1088) { err(87); return 0; } *tlsp(i, 1) = v; if (i < 64 && w64_jit()) { uint64_t o = 0x1480 + i * 8; __asm__ volatile("movq %0, %%gs:(%1)" : : "r"(v), "r"(o)); } return 1; }
+K(TlsSetValue, int, uint32_t i, uint64_t v) { if (i >= 1088) { err(87); return 0; } *tlsp(i, 1) = v; 
+#ifndef __aarch64__
+    if (i < 64 && w64_jit()) { uint64_t o = 0x1480 + i * 8; __asm__ volatile("movq %0, %%gs:(%1)" : : "r"(v), "r"(o)); }
+#endif
+    return 1; }
 K(SetLastError, void, uint32_t e) { err(e); }
 K(EncodePointer, void *, void *p) { return p; }
 K(DecodePointer, void *, void *p) { return p; }
@@ -394,10 +398,16 @@ static obj *cur(void) { if (!g_self) { obj *o = calloc(1, sizeof *o); o->kind = 
 static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (uint64_t)o > 0x10000 && (int64_t)o > 0 && o->kind == 1 ? o : 0; }
 K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
 K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(pthread_mach_thread_np(o->t))) { err(5); return ~0u; } o->nsusp++; return p; }
+#ifdef __aarch64__
+/* another thread's registers are the program's register file on that thread, not reachable from here yet */
+K(GetThreadContext, int, obj *h, uint8_t *c) { err(50); return 0; }
+K(SetThreadContext, int, obj *h, const uint8_t *c) { err(50); return 0; }
+#else
 K(GetThreadContext, int, obj *h, uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, &n)) { err(5); return 0; }
     uint64_t v[17] = {t.__rax, t.__rcx, t.__rdx, t.__rbx, t.__rsp, t.__rbp, t.__rsi, t.__rdi, t.__r8, t.__r9, t.__r10, t.__r11, t.__r12, t.__r13, t.__r14, t.__r15, t.__rip}; memcpy(c + 0x78, v, 136); uint32_t f = (uint32_t)t.__rflags; memcpy(c + 0x44, &f, 4); return 1; }
 K(SetThreadContext, int, obj *h, const uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, &n)) return 0; uint64_t v[17]; memcpy(v, c + 0x78, 136);
     t.__rax = v[0]; t.__rcx = v[1]; t.__rdx = v[2]; t.__rbx = v[3]; t.__rsp = v[4]; t.__rbp = v[5]; t.__rsi = v[6]; t.__rdi = v[7]; t.__r8 = v[8]; t.__r9 = v[9]; t.__r10 = v[10]; t.__r11 = v[11]; t.__r12 = v[12]; t.__r13 = v[13]; t.__r14 = v[14]; t.__r15 = v[15]; t.__rip = v[16]; return !thread_set_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, n); }
+#endif
 K(OpenThread, void *, uint32_t a, int i, uint32_t t) { obj *r = 0; if (t == *(uint32_t *)(w64_teb() + 0x48)) return cur(); pthread_mutex_lock(&g_thm); for (int k = 0; k < 1024; k++) if (g_th[k] && !g_th[k]->done && g_th[k]->tid == t) r = g_th[k]; pthread_mutex_unlock(&g_thm); if (!r) err(87); return r; }
 K(DuplicateHandle, int, void *a, uint64_t h, void *b, uint64_t *o, uint32_t x, int i, uint32_t f) { if (h >= 0x100 && h < 0x10000) { int d = dup(FD(h)); if (d < 0) return 0; *o = 0x100 + d; } else if (h == (uint64_t)-2) *o = (uint64_t)cur(); else *o = h; return 1; }
 K(GetVersionExA, int, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; o[4] = 2; return 1; }
