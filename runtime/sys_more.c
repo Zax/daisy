@@ -904,3 +904,27 @@ NATIVE(advapi32, LookupPrivilegeValueW, 3) { memset(P(a[2]), 0, 8); return 1; }
 NATIVE(advapi32, RegEnumKeyW, 4) { return 259; }        /* ERROR_NO_MORE_ITEMS, as RegEnumKeyExA */
 NATIVE(advapi32, RegEnumValueW, 8) { return 259; }
 NATIVE(kernel32, AreFileApisANSI, 0) { return 1; }
+
+/* RPC UUIDs (Source games make one per player session); strings are in low memory the program can read */
+NATIVE(rpcrt4, UuidCreate, 1) {
+    uint8_t *u = P(a[0]); arc4random_buf(u, 16);
+    u[7] = (uint8_t)((u[7] & 0x0f) | 0x40); u[8] = (uint8_t)((u[8] & 0x3f) | 0x80);   /* version 4, RFC 4122 variant */
+    return 0;
+}
+NATIVE(rpcrt4, UuidToStringA, 2) {
+    const uint8_t *u = P(a[0]); uint32_t d1; uint16_t d2, d3; memcpy(&d1, u, 4); memcpy(&d2, u + 4, 2); memcpy(&d3, u + 6, 2);
+    char s[40]; snprintf(s, sizeof s, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", d1, d2, d3, u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+    *(uint32_t *)P(a[1]) = A32(lo_strdup(s)); return 0;
+}
+NATIVE(rpcrt4, UuidFromStringA, 2) {
+    uint8_t *u = P(a[1]); if (!a[0]) { memset(u, 0, 16); return 0; }
+    unsigned d1, d2, d3, b[8];
+    if (sscanf((const char *)P(a[0]), "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x", &d1, &d2, &d3, &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) != 11) return 1709;   /* RPC_S_INVALID_STRING_UUID */
+    uint16_t w2 = (uint16_t)d2, w3 = (uint16_t)d3; memcpy(u, &d1, 4); memcpy(u + 4, &w2, 2); memcpy(u + 6, &w3, 2);
+    for (int i = 0; i < 8; i++) u[8 + i] = (uint8_t)b[i];
+    return 0;
+}
+NATIVE(rpcrt4, RpcStringFreeA, 1) { uint32_t *p = P(a[0]); if (*p) lo_free(P(*p)); *p = 0; return 0; }
+/* named mappings shared between programs: there is no other program to share with, so none exists yet */
+NATIVE(kernel32, OpenFileMappingW, 3) { set_last_error(2); return 0; }
+NATIVE(kernel32, OpenFileMappingA, 3) { set_last_error(2); return 0; }

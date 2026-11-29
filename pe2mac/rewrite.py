@@ -284,6 +284,11 @@ class Rewriter:
                             work.append(op.imm - pe.base)
                 if m in ('ret', 'jmp', 'int3', 'hlt', 'ud2') or m in UNSUPPORTED:
                     break
+                # a relocation starting right where a call would return is a pointer table (no instruction begins with
+                # a 4-byte address): the call never returns. MSVC puts a switch's jump table straight after the
+                # __report_rangecheckfailure call that guards it; running on into it rejected every case of the switch
+                if m == 'call' and rva + insn.size in pe.relocs:
+                    break
                 rva += insn.size
         return new
 
