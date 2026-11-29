@@ -5,10 +5,14 @@
 # ~/Library/Application Support/DAISY/Games/<title>.
 # Python, capstone and 7-Zip ship inside the app; only Apple's compiler (Command Line Tools) comes from the system.
 # Output the app reads: "STAGE <text>", "PROGRESS <0-100>", and last "DONE <folder>" or "FAILED: <reason>".
-# DAISY_ARCH: the machine code of a converted 32-bit Windows program: x86_64 (the default, runs on Apple silicon through
-# Rosetta), arm64 (native Apple silicon code) or universal (both in one app), for 32-bit and 64-bit programs alike.
-ARCH="${DAISY_ARCH:-x86_64}"
-A64="$ARCH"
+# The machine code of a converted program, for 32-bit and 64-bit programs alike: native code for the Mac it is
+# converted on (arm64 on Apple silicon, x86_64 on Intel). hw.optional.arm64 is 1 on Apple silicon even when this script
+# runs under Rosetta. DAISY_ARCH overrides it: x86_64 (through Rosetta on Apple silicon), arm64, or universal (both).
+# Plug-ins keep x86_64 unless DAISY_ARCH says otherwise: their arm64 build has not been run in a host yet.
+if [ -n "$DAISY_ARCH" ]; then ARCH="$DAISY_ARCH"
+elif [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH=arm64
+else ARCH=x86_64; fi
+A64="$ARCH"; PARCH="${DAISY_ARCH:-x86_64}"
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
 # saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root
@@ -84,14 +88,14 @@ plugins_run() {   # converts and installs everything in PLUGS, then ends the run
         win32)
             echo "STAGE Rewriting $t"; echo "PROGRESS $((5 + 85 * (k - 1) / total))"
             "$PY" -I -B "$K/kit/tools/winplug.py" stage "$V" "$B/data" || { echo "SKIP $t: could not copy its files"; rm -rf "$B"; continue; }
-            if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o" "$(basename "$V")" --auto --plugin --arch "$ARCH" > "$B/build.log" 2>&1; then :; fi
+            if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o" "$(basename "$V")" --auto --plugin --arch "$PARCH" > "$B/build.log" 2>&1; then :; fi
             HELPER="$B/o/$(printf '%s' "$t" | tr 'A-Z' 'a-z')"
             [ -x "$HELPER" ] || { echo "SKIP $t: could not be rewritten ($(grep -m1 -E 'error|FAILED|not supported' "$B/build.log"))"; rm -rf "$B"; continue; }
             ln -s ../data "$B/o/data"; DATA="$B/data";;
         win64)
             echo "STAGE Rewriting $t"; echo "PROGRESS $((5 + 85 * (k - 1) / total))"
             "$PY" -I -B "$K/kit/tools/winplug.py" stage "$V" "$B/data" || { echo "SKIP $t: could not copy its files"; rm -rf "$B"; continue; }
-            MACOSX_DEPLOYMENT_TARGET=13.0 DAISY_HOST=local DAISY_OUT="$B/o" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$B/data" "$(basename "$V")" "$n" --plugin --arch "$A64" > "$B/build.log" 2>&1
+            MACOSX_DEPLOYMENT_TARGET=13.0 DAISY_HOST=local DAISY_OUT="$B/o" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$B/data" "$(basename "$V")" "$n" --plugin --arch "$PARCH" > "$B/build.log" 2>&1
             HELPER="$B/o/$n.app/Contents/MacOS/$n"
             [ -x "$HELPER" ] || { echo "SKIP $t: could not be rewritten ($(grep -m1 -E 'error|failed|not supported' "$B/build.log"))"; rm -rf "$B"; continue; }
             ln -s "$B/o/data" "$(dirname "$HELPER")/data"; DATA="$B/o/data";;
