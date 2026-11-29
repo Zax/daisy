@@ -51,6 +51,14 @@ if [ -n "${3:-}" ]; then
             [ "$rc" = 0 ] || { echo "FAIL $name: the $a build exited with $rc"; tail -5 "$o/err.txt"; fail=1; }
         done
         [ "${NORUN:-0}" = 1 ] && continue
+        ex="$R/tests/arm64/$name.expect"
+        if [ -f "$ex" ]; then   # a program with the output Windows gives: each path must print exactly that
+            for a in x86_64 arm64; do
+                if diff -q "$ex" "$W/w64_$a/$name/out.txt" > /dev/null; then echo "ok   $name ($a): prints what Windows does"
+                else echo "FAIL $name ($a): differs from $name.expect:"; diff "$ex" "$W/w64_$a/$name/out.txt" | head -5; fail=1; fi
+            done
+            continue
+        fi
         if ! diff -u "$W/w64_x86_64/$name/out.txt" "$W/w64_arm64/$name/out.txt" > "$W/$name.diff"; then
             echo "FAIL $name: arm64 and x86-64 print different text ($W/$name.diff)"; head -20 "$W/$name.diff"; fail=1
         elif [ "$name" = con64 ] && ! diff -q "$W/oracle.txt" "$W/w64_arm64/$name/out.txt" > /dev/null; then

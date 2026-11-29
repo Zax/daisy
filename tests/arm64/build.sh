@@ -26,6 +26,8 @@ printf 'LIBRARY kernel32.dll\nEXPORTS\nRaiseException\nCreateThread\nWaitForSing
 "$W/llvm-dlltool" -m i386:x86-64 -d "$O/kernel_seh.def" -l "$O/kernel_seh.lib"
 "$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c seh64.c -o "$O/seh64.obj"
 "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/seh64.exe" "$O/seh64.obj" "$O/msvcrt_seh.lib" "$O/kernel_seh.lib"
+"$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c fault64.c -o "$O/fault64.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/fault64.exe" "$O/fault64.obj" "$O/msvcrt_seh.lib" "$O/kernel_seh.lib"
 # the windowed test, 32-bit and 64-bit from one source: a window, GDI and Direct3D 9
 imp() {   # imp <32|64> <dll> <name@argbytes>... : an import library; 64-bit names have no @n
     local w=$1 d=$2; shift 2; local f="$O/${d%.dll}_$w.def"; printf 'LIBRARY %s\nEXPORTS\n' "$d" > "$f"

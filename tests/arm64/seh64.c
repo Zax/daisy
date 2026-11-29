@@ -13,6 +13,8 @@ __attribute__((returns_twice)) int _setjmp(void *);
 __attribute__((noreturn)) void longjmp(void *, int);
 unsigned long _exception_code(void);
 #define GetExceptionCode _exception_code
+void *_exception_info(void);
+#define GetExceptionInformation _exception_info
 __declspec(dllimport) void __stdcall RaiseException(unsigned, unsigned, unsigned, const unsigned long long *);
 __declspec(dllimport) void *__stdcall CreateThread(void *, size_t, unsigned long (*)(void *), void *, unsigned, unsigned *);
 __declspec(dllimport) unsigned __stdcall WaitForSingleObject(void *, unsigned);
@@ -31,6 +33,13 @@ __attribute__((noinline)) static int raise_and_catch(unsigned code) {
 }
 
 __attribute__((noinline)) static int divide(int a, int b) { return a / b; }
+
+/* EXCEPTION_RECORD (the first pointer in EXCEPTION_POINTERS) */
+typedef struct { unsigned code, flags; void *rec, *addr; unsigned n; unsigned long long info[15]; } exrec;
+static unsigned long long g_av[3];
+static int av_filter(void *ep) { exrec *r = *(exrec **)ep; g_av[0] = r->code; g_av[1] = r->info[0]; g_av[2] = r->info[1]; return r->code == 0xc0000005; }
+__attribute__((noinline)) static void poke(volatile int *p, int v) { *p = v; }
+__attribute__((noinline)) static int peek(volatile int *p) { return *p; }
 
 static int g_order[8], g_n;
 __attribute__((noinline)) static void inner(void) {
@@ -57,6 +66,12 @@ int main(void) {
     /* in a function of its own: the compiler's exception scopes cover calls, not a faulting instruction inline */
     __try { div = divide(vseven, vzero); } __except (GetExceptionCode() == 0xc0000094 ? 1 : 0) { div = 94; }
     printf("divide %d\n", div);
+    /* hardware faults: a write and a read through bad pointers, and one in the middle of a loop */
+    int got = -1;
+    __try { poke((volatile int *)0x40, 5); got = 0; } __except (av_filter(GetExceptionInformation())) { got = 1; }
+    printf("access write %d %llx %llu %llx\n", got, g_av[0], g_av[1], g_av[2]);
+    __try { got = peek((volatile int *)0x88); } __except (av_filter(GetExceptionInformation())) { got = 2; }
+    printf("access read %d %llx %llu %llx\n", got, g_av[0], g_av[1], g_av[2]);
     __try { inner(); } __except (1) { g_order[g_n++] = 3; }
     printf("unwind");
     for (int i = 0; i < g_n; i++) printf(" %d", g_order[i]);

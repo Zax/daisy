@@ -261,12 +261,31 @@ __asm__(".text\n.p2align 2\n.globl _a64_fault_tramp\n_a64_fault_tramp:\n"
         " stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
         " mov x0, x16\n mov x1, sp\n bl _a64_fault_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
         " add sp, sp, #64\n ldp x29, x30, [sp], #16\n ret\n");
+/* a memory fault in lifted code: the lifter stored the registers and the instruction's address in cpu_t before the
+   access (lift_a64.py, precise state), so this is the context Windows gives the handler for an access violation */
+static __thread uint64_t t_av[2];
+static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
+    uint64_t info[2] = {t_av[0], t_av[1]};
+    uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, c->eip, c->r[4]);
+    w64_raise(x, 0xc0000005, 0, 2, info);
+}
+static int in_lifted(uint64_t pc) {
+    static uint64_t lo, hi;
+    if (!hi) { unsigned long n = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__a64lift", &n); lo = (uint64_t)(uintptr_t)t; hi = lo + n; }
+    return pc >= lo && pc < hi;
+}
 static struct sigaction g_prev[32];
 static void on_fault(int s, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; uint64_t pc = uc->uc_mcontext->__ss.__pc;
     if ((uint64_t)(uintptr_t)si->si_addr == pc && reg_at(pc)) {
         /* a jump to the program's code from ours: run it as a call from here, then return where the jump would */
         uc->uc_mcontext->__ss.__x[16] = pc; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_tramp;
+        return;
+    }
+    if (t_cpu && t_lv && in_lifted(pc)) {
+        /* ESR's WnR bit (ISS bit 6) says a write; Windows' first parameter is 0 for a read, 1 for a write */
+        t_av[0] = (uc->uc_mcontext->__es.__esr >> 6) & 1; t_av[1] = (uint64_t)(uintptr_t)si->si_addr;
+        uc->uc_mcontext->__ss.__x[0] = (uint64_t)(uintptr_t)t_cpu; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_av;
         return;
     }
     const w64_mod *m = t_cpu ? w64_mod_at(t_cpu->eip) : 0;
