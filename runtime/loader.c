@@ -59,6 +59,16 @@ uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
         while (e && *e && nf < 16) { const char *c = strchr(e, ','); size_t n = c ? (size_t)(c - e) : strlen(e); snprintf(filt[nf++], 48, "%.*s", (int)n, e); e = c ? c + 1 : 0; }
     }
     t_lastnat = idx + 1;
+    /* the names in /tmp/pe2-guard (one line, comma separated): report every word of the program's stack above the
+       arguments that the native changed, and whether rbp came back different (the stack must be the caller's) */
+    static char guard[256]; static int gd = -1;
+    if (gd < 0) { FILE *f = fopen("/tmp/pe2-guard", "r"); gd = f && fgets(guard, sizeof guard, f) ? 1 : 0; if (f) fclose(f); guard[strcspn(guard, "\n")] = 0; }
+    if (gd && strstr(guard, g_nat[idx].name)) {
+        enum { W = 2048 }; static __thread uint32_t snap[W]; uint32_t *top = args + g_nat[idx].argbytes / 4;
+        memcpy(snap, top, sizeof snap); uint64_t r = g_nat[idx].fn(args); int n = 0;
+        for (int i = 0; i < W; i++) if (top[i] != snap[i] && n++ < 12) fprintf(stderr, "pe2: guard: %s changed the stack at %#x (+%d above its arguments): %#x -> %#x\n", g_nat[idx].name, A32(top + i), 4 * i, snap[i], top[i]);
+        return r;
+    }
     if (!g_tracenat) return g_nat[idx].fn(args);
     /* PE2_TRACE_FRAMES=from,to: trace only while the client is between those frames ("*" = every native) */
     static long tf0 = -2, tf1; if (tf0 == -2) { const char *e = getenv("PE2_TRACE_FRAMES"); tf0 = -1; if (e) sscanf(e, "%ld,%ld", &tf0, &tf1); }

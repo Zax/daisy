@@ -143,15 +143,15 @@ static uint32_t draw_text(uint32_t self, const uint16_t *s, long n, uint32_t pre
         uint32_t tex = *pt, la[5] = {tex, 0, A32(lr), 0, 0};
         if (!dev_call("D3DTexture.dll", "LockRect", la)) {
             uint32_t pitch = lr[0]; uint8_t *bits = P(lr[1]);
-            CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
-            uint8_t *g = calloc(tw, th); CGContextRef cg = CGBitmapContextCreate(g, tw, th, 8, tw, cs, kCGImageAlphaOnly);
-            CGContextSetShouldSmoothFonts(cg, false); CGContextSetGrayFillColor(cg, 1, 1);
-            for (int i = 0; i < nl; i++) {   /* lines aligned inside the block the same way the block sits in the rectangle */
+            /* coverage only: an alpha-only bitmap takes no colour space */
+            uint8_t *g = calloc(tw, th); CGContextRef cg = CGBitmapContextCreate(g, tw, th, 8, tw, NULL, kCGImageAlphaOnly);
+            if (cg) { CGContextSetShouldSmoothFonts(cg, false); CGContextSetGrayFillColor(cg, 1, 1); }
+            for (int i = 0; cg && i < nl; i++) {   /* lines aligned inside the block the same way the block sits in the rectangle */
                 double x = fmt & DT_RIGHT ? bw - ln[i].w : fmt & DT_CENTER ? floor((bw - ln[i].w) / 2) : 0;
                 CGContextSetTextPosition(cg, x, th - (i * lh + f->asc)); CTLineDraw(ln[i].line, cg);
             }
             for (uint32_t y = 0; y < th; y++) { uint32_t *row = (uint32_t *)(bits + y * pitch); const uint8_t *src = g + y * tw; for (uint32_t x = 0; x < tw; x++) row[x] = (uint32_t)src[x] << 24 | 0xffffff; }
-            CGContextRelease(cg); CGColorSpaceRelease(cs); free(g);
+            if (cg) CGContextRelease(cg); else fprintf(stderr, "d3dx9: no bitmap for text %ux%u\n", tw, th); free(g);
             uint32_t ua[2] = {tex, 0}; dev_call("D3DTexture.dll", "UnlockRect", ua);
         }
         lo_free(pt); lo_free(lr);
