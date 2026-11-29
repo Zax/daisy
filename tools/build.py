@@ -216,6 +216,21 @@ def main():
         for n, p, sz, rel in regs: f.write(f'    {{"{n}", &{p}_mod, {sz:#x}, "{rel}"}},\n')
         f.write('    {0, 0, 0, 0}};\n')
         f.write(f'const char *pe2_program_exe = "{os.path.basename(find(gamedir, exe))}";\n')
+        # argument sizes of the Windows functions the program imports: one DAISY does not have yet becomes a stub
+        # that returns 0 and keeps the stack right (runtime/loader.c), instead of stopping the program
+        import gzip, json
+        try: sizes = json.load(gzip.open(os.path.join(HERE, 'tools', 'apiargs.json.gz'), 'rt'))
+        except OSError: sizes = {}
+        mine = {n.lower() for n, *_ in regs}; rows = set()
+        for dll, names in os_imports([j[0] for j in jobs]).items():
+            if dll in mine: continue
+            b = dll.rsplit('.', 1)[0]; t = sizes.get(b, {})
+            for n in names:
+                if n in t: rows.add((b, n, t[n]))
+                elif crt_family(b): rows.add((b, n, 0))
+        f.write('const pe2_apiarg pe2_api_args[] = {\n')
+        for b, n, k in sorted(rows): f.write(f'    {{"{b}", "{n}", {k}}},\n')
+        f.write('    {0, 0, 0}};\n' + f'const uint32_t pe2_napi_args = {len(rows)};\n')
     rt = os.path.join(HERE, 'runtime')
     gui, why = gui_mode([j[0] for j in jobs])
     if plugin: gui, why = True, 'a plug-in (its editor is a window)'
@@ -230,7 +245,7 @@ def main():
           ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface',   # weak hooks of the 64-bit layer (w64/d9glue.m): absent here, so 0
            '-Wl,-pagezero_size,0x1000', '-Wl,-image_base,0xa0000000', '-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w',   # without -no_fixup_chains a newer linker ignores the load address
           
-           '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security'] + (['-framework', 'CoreText'] if gui else [])
+           '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security'] + (['-framework', 'CoreText'] if gui else [])
     r = subprocess.run(cmd, capture_output=True, text=True)
     print('@P compile 1.0', flush=True); print(r.stderr[-4000:] if r.returncode else 'linked ' + exe_out)
     sys.exit(r.returncode)

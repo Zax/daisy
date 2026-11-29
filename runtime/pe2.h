@@ -97,6 +97,8 @@ int      pe2_is_program_code(uint64_t addr);           /* inside a module's rewr
 pe2_fn   pe2_native_fn(const char *dll, const char *name);   /* C entry of a registered native, 0 if none */
 /* COM: an object in low memory whose first dword points at a vtable of native stubs.
    Methods are natives registered under the interface name (dll "<Iface>.dll"), stdcall with `this` first. */
+typedef struct { const char *dll, *name; uint32_t bytes; } pe2_apiarg;   /* sorted by dll, name (tools/build.py) */
+extern const pe2_apiarg pe2_api_args[]; extern const uint32_t pe2_napi_args;
 uint32_t com_vtable(const char *iface, const char *const *methods, uint32_t n);
 void    *com_new(uint32_t vtbl, uint32_t size);   /* zeroed object, [0] = vtbl, [1] = refcount 1 */
 #define COM(iface, m, n) NATIVE(iface, m, n)

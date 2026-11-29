@@ -205,11 +205,27 @@ fixtarget _pe2_fix_r11, r11, r9
 
 # Unresolved import: r10d = index into the missing-name table.
 .globl _pe2_missing
-_pe2_missing:
+_pe2_missing:                             # returns eax = result, high half = argument bytes to pop
+    push rsi
+    push rdi
+    mov rsi, rsp
     and rsp, -16
+    push r10
+    push rsi
     mov edi, r10d
     call _pe2_missing_c
-    ud2
+    pop rsi
+    pop r10
+    mov rsp, rsi
+    pop rdi
+    pop rsi
+    mov r11, rax
+    shr r11, 32
+    mov eax, eax
+    xor edx, edx
+    mov r10d, dword ptr [esp]
+    lea esp, [esp + r11d + 4]
+    jmp r10
 
 .macro stubs name, count, target
 .globl \name

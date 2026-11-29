@@ -3,6 +3,7 @@
    the native<->game call paths. */
 #include <sys/stat.h>
 #include "pe2.h"
+#include <ctype.h>
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -69,10 +70,30 @@ uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
     return r;
 }
 
-void pe2_missing_c(uint32_t idx) {
-    fprintf(stderr, "pe2: game called unimplemented %s\n", idx < g_nmissing ? g_missing[idx] : "?");
-    fflush(stderr);
-    _exit(71);
+/* A function DAISY does not have yet. When its argument size is known it returns 0 (E_NOTIMPL for the DirectX
+   helper libraries, whose callers test an HRESULT) with ERROR_CALL_NOT_IMPLEMENTED, pops its arguments and the
+   program goes on; the log names it the first time. Unknown size: the stack cannot be put right, so it stops. */
+static int32_t g_missing_bytes[4096]; static uint8_t g_missing_said[4096];
+uint64_t pe2_missing_c(uint32_t idx) {
+    const char *nm = idx < g_nmissing ? g_missing[idx] : "?";
+    if (idx >= g_nmissing || g_missing_bytes[idx] < 0) {
+        fprintf(stderr, "pe2: game called unimplemented %s\n", nm); fflush(stderr); _exit(71);
+    }
+    if (!g_missing_said[idx]) { g_missing_said[idx] = 1; fprintf(stderr, "pe2: %s is not implemented yet (returned 0, the program goes on)\n", nm); fflush(stderr); }
+    set_last_error(120);
+    int hr = !strncasecmp(nm, "d3dx", 4) || !strncasecmp(nm, "d3dcompiler", 11) || !strncasecmp(nm, "dxgi", 4) || !strncasecmp(nm, "dinput", 6);
+    return (uint64_t)(uint32_t)g_missing_bytes[idx] << 32 | (hr ? 0x80004001u : 0);
+}
+static int32_t api_bytes(const char *dll, const char *name) {
+    if (!name) return -1;
+    char b[96]; size_t n = strcspn(dll, "."); if (n >= sizeof b) return -1;
+    for (size_t i = 0; i < n; i++) b[i] = (char)tolower((unsigned char)dll[i]); b[n] = 0;
+    uint32_t lo = 0, hi = pe2_napi_args;
+    while (lo < hi) {
+        uint32_t k = (lo + hi) / 2; int c = strcmp(pe2_api_args[k].dll, b); if (!c) c = strcmp(pe2_api_args[k].name, name);
+        if (!c) return (int32_t)pe2_api_args[k].bytes; if (c < 0) lo = k + 1; else hi = k;
+    }
+    return -1;
 }
 
 /* import stubs are part of the binary (glue.s), 16 bytes each, below 4 GB like all host code */
@@ -101,6 +122,7 @@ static uint32_t missing_stub(const char *dll, const char *name) {
     uint32_t i = g_nmissing++;
     if (i >= 4096) fatal("%s", "too many unresolved imports");
     snprintf(g_missing[i], 96, "%s!%s", dll, name);
+    g_missing_bytes[i] = api_bytes(dll, name);
     return A32(pe2_missing_tab + 16 * i);
 }
 
@@ -117,6 +139,7 @@ static int crt_family(const char *d) {
 }
 static int dll_cmp(const char *a, const char *b) {
     if (crt_family(a)) a = "msvcrt.dll"; if (crt_family(b)) b = "msvcrt.dll";
+    if (!strncasecmp(a, "d3dx9_", 6)) a = "d3dx9.dll"; if (!strncasecmp(b, "d3dx9_", 6)) b = "d3dx9.dll";   /* every D3DX 9 version is runtime/d3dx9.m */
     size_t la = strcspn(a, "."), lb = strcspn(b, ".");
     return la != lb || strncasecmp(a, b, la);
 }
