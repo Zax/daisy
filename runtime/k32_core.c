@@ -277,12 +277,26 @@ NATIVE(kernel32, CreateThread, 6) {
     if (trace()) fprintf(stderr, "pe2: CreateThread start=%#x tid=%u\n", a[2], tid);
     return h;
 }
+/* Suspend counts as Windows keeps them: both calls return the previous count. A thread that suspends itself waits
+   here until another resumes it; another thread is only counted (it cannot be stopped mid-instruction), which is
+   what pool code relies on: a worker parks itself, then the main thread loops on SuspendThread until it reports the
+   worker already suspended (Source's thread pool spun forever when this always returned 0). */
+static wobj *thread_obj(uint32_t h) {
+    if (h == 0xfffffffe) { for (uint32_t i = 0x1000; i < 0x1000 + 4 * 65536; i += 4) { wobj *o = h_get(i, H_THREAD); if (o && o->teb == pe2_teb) return o; } return 0; }
+    return h_get(h, H_THREAD);
+}
 NATIVE(kernel32, ResumeThread, 1) {
-    wobj *o = h_get(a[0], H_THREAD); if (!o) return 0xffffffff;
-    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended; o->suspended = 0; wake(); pthread_mutex_unlock(&g_wl);
+    wobj *o = thread_obj(a[0]); if (!o) return 0xffffffff;
+    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended; if (prev) o->suspended--; if (!o->suspended) wake(); pthread_mutex_unlock(&g_wl);
     return prev;
 }
-NATIVE(kernel32, SuspendThread, 1) { return 0; }
+NATIVE(kernel32, SuspendThread, 1) {
+    wobj *o = thread_obj(a[0]); if (!o) return 0xffffffff;
+    pthread_mutex_lock(&g_wl); uint32_t prev = o->suspended++;
+    if (o->teb == pe2_teb) while (o->suspended) pthread_cond_wait(&g_wc, &g_wl);
+    pthread_mutex_unlock(&g_wl);
+    return prev;
+}
 NATIVE(kernel32, ExitThread, 1) {
     (void)t_self; pe2_thread_attach(0);
     /* the thread object is found through the TEB: mark every thread handle whose TEB is ours */
