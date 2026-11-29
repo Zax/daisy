@@ -121,6 +121,8 @@ static void cache_drop(uint32_t font) { for (int i = 0; i < NC; i++) if (g_c[i].
 static uint64_t fnv(const uint16_t *s, long n, uint64_t h) { for (long i = 0; i < n; i++) { h ^= s[i]; h *= 1099511628211ull; } return h; }
 
 static uint32_t draw_text(uint32_t self, const uint16_t *s, long n, uint32_t prect, uint32_t fmt, uint32_t color) {
+    static int mode = -1; if (mode < 0) { FILE *m = fopen("/tmp/d3dx-mode", "r"); mode = m ? fgetc(m) - '0' : 0; if (m) fclose(m); }   /* a test switch: 1 = measure nothing, draw nothing */
+    if (mode == 1) return 16;
     xfont *f = XF(self); int32_t *rc = prect ? P(prect) : 0; int32_t r[4] = {0, 0, 0, 0}; if (rc) memcpy(r, rc, 16);
     double rw = r[2] - r[0], rh = r[3] - r[1];
     tline ln[256]; int nl = layout(f, s, n, fmt, (fmt & DT_WORDBREAK) ? rw : 0, ln, 256);
