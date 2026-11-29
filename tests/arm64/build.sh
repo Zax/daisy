@@ -26,4 +26,24 @@ printf 'LIBRARY kernel32.dll\nEXPORTS\nRaiseException\nCreateThread\nWaitForSing
 "$W/llvm-dlltool" -m i386:x86-64 -d "$O/kernel_seh.def" -l "$O/kernel_seh.lib"
 "$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c seh64.c -o "$O/seh64.obj"
 "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/seh64.exe" "$O/seh64.obj" "$O/msvcrt_seh.lib" "$O/kernel_seh.lib"
+# the windowed test, 32-bit and 64-bit from one source: a window, GDI and Direct3D 9
+imp() {   # imp <32|64> <dll> <name@argbytes>... : an import library; 64-bit names have no @n
+    local w=$1 d=$2; shift 2; local f="$O/${d%.dll}_$w.def"; printf 'LIBRARY %s\nEXPORTS\n' "$d" > "$f"
+    for x in "$@"; do if [ $w = 32 ]; then echo "$x"; else echo "${x%@*}"; fi; done >> "$f"
+    if [ $w = 32 ]; then "$W/llvm-dlltool" -m i386 -k -d "$f" -l "${f%.def}.lib"; else "$W/llvm-dlltool" -m i386:x86-64 -d "$f" -l "${f%.def}.lib"; fi
+}
+for w in 32 64; do
+    imp $w user32.dll RegisterClassA@4 CreateWindowExA@48 ShowWindow@8 UpdateWindow@4 DefWindowProcA@16 PeekMessageA@20 \
+        TranslateMessage@4 DispatchMessageA@4 DestroyWindow@4 PostQuitMessage@4 BeginPaint@8 EndPaint@8 FillRect@12 GetClientRect@8
+    imp $w gdi32.dll CreateCompatibleDC@4 CreateDIBSection@24 SelectObject@8 CreateSolidBrush@4 CreatePen@12 DeleteObject@4 DeleteDC@4 \
+        Rectangle@20 MoveToEx@16 LineTo@12 SetPixel@16 GetPixel@12 GdiFlush@0 BitBlt@36 StretchBlt@44
+    imp $w d3d9.dll Direct3DCreate9@4
+    imp $w kernel32.dll ExitProcess@4 Sleep@4 GetModuleHandleA@4
+    t=i686-pc-windows-msvc; [ $w = 64 ] && t=x86_64-pc-windows-msvc
+    m=msvcrt.lib; [ $w = 64 ] && m=msvcrt64.lib
+    "$W/clang" -target $t -O2 -fno-stack-protector -fno-builtin -c win.c -o "$O/win$w.obj"
+    "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:windows /entry:mainCRTStartup /out:"$O/win$w.exe" "$O/win$w.obj" "$O/$m" \
+        "$O/user32_$w.lib" "$O/gdi32_$w.lib" "$O/d3d9_$w.lib" "$O/kernel32_$w.lib"
+done
+cp "$O/win32.exe" "$O/wingui32.exe"   # diff.sh builds this copy with the full 32-bit window layer (DAISY_GUI32=1)
 ls -la "$O"/*.exe

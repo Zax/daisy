@@ -30,6 +30,29 @@
 typedef WINAPI64 uint64_t (*fn16)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef WINAPI64 int64_t (*wproc64)(void *, uint32_t, uint64_t, int64_t);
+#ifdef __aarch64__
+/* arm64 has no ms_abi, and its stack arguments are packed by size, so a call with sixteen 8-byte integers reaches a
+   function's ninth and later arguments at the wrong offsets once two of them are narrower (StretchBlt, CreateFontA).
+   Each window-layer function has a typed invoker made by tools/a64thunks.py --invokers; fn16 is only the fallback. */
+typedef struct { void *fn; uint64_t (*inv)(const uint64_t *); } a64_inv;
+static const a64_inv *g_inv; static unsigned long g_ninv;
+static int inv_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_inv *)a)->fn, y = (uintptr_t)((const a64_inv *)b)->fn; return x < y ? -1 : x > y; }
+static void inv_init(void) {
+    extern const struct mach_header_64 _mh_execute_header; unsigned long n;
+    const a64_inv *t = (const void *)getsectiondata(&_mh_execute_header, "__DATA", "a64inv", &n);
+    a64_inv *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_ninv = n / sizeof *t; qsort(s, g_ninv, sizeof *s, inv_cmp); g_inv = s;
+}
+static uint64_t call16(void *fn, const uint64_t *x) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, inv_init);
+    unsigned long lo = 0, hi = g_ninv;
+    while (lo < hi) { unsigned long mid = (lo + hi) / 2; if ((uintptr_t)g_inv[mid].fn < (uintptr_t)fn) lo = mid + 1; else hi = mid; }
+    if (lo < g_ninv && g_inv[lo].fn == fn) return g_inv[lo].inv(x);
+    return ((fn16)fn)(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]);
+}
+#define CALL16(fn, x) call16((fn), (x))
+#else
+#define CALL16(fn, x) ((fn16)(fn))((x)[0], (x)[1], (x)[2], (x)[3], (x)[4], (x)[5], (x)[6], (x)[7], (x)[8], (x)[9], (x)[10], (x)[11], (x)[12], (x)[13], (x)[14], (x)[15])
+#endif
 
 static void once_log(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void once_log(const char *key, const char *fmt, ...) {
@@ -376,8 +399,12 @@ void *w32_proc(void *native) {
     pthread_mutex_unlock(&g_wpm); return (void *)(uintptr_t)a;
 }
 static void *wp_native(uintptr_t p) { if (p >> 32) return 0; for (int i = 0; i < g_nwp; i++) if (g_wpaddr[i] == (uint32_t)p) return g_wpfn[i]; return 0; }
+#ifdef __aarch64__
+static int is_stub(uintptr_t p) { return p - PE2_STUBS < 16u * 16384; }   /* on arm64 a native's stub is a guest address */
+#else
 extern uint8_t pe2_native_tab[];
 static int is_stub(uintptr_t p) { return p >= (uintptr_t)pe2_native_tab && p < (uintptr_t)pe2_native_tab + 16 * 16384; }
+#endif
 /* the program's code (its rewritten code, or an original address below the stub area) or one of its imports (a
    32-bit entry) */
 static int is_guest(uintptr_t p) {
@@ -556,7 +583,7 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
                 x[i] = (uint64_t)(uintptr_t)pp[i];
             }
         }
-        uint64_t r = ((fn16)d->fn)(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]);
+        uint64_t r = CALL16(d->fn, x);
         for (int i = 0; i < c->np; i++) if (po[i]) for (int k = 0; k < pn[i]; k++) {
             if (pp[i][k] >> 32 && (pp[i][k] >> 32) != 0xffffffffu) once_log(d->name, "%s: a returned pointer above 4 GB (%#llx)", d->name, (unsigned long long)pp[i][k]);
             po[i][k] = (uint32_t)pp[i][k]; }
@@ -564,7 +591,7 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
         x[0] = r; goto ret;
     }
 call:
-    x[0] = ((fn16)d->fn)(x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]);
+    x[0] = CALL16(d->fn, x);
 ret:
     switch (c->rt) {
     case 1: if (x[0] >> 32) once_log(d->name, "%s returned a pointer above 4 GB (%#llx)", d->name, (unsigned long long)x[0]); return (uint32_t)x[0];

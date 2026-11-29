@@ -10,7 +10,11 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#ifdef A64_GEN
+#define WINAPI64 __a64__                         /* tools/a64thunks.py --invokers looks for the definitions this marks */
+#else
 #define WINAPI64 __attribute__((ms_abi))
+#endif
 #define DAISY_W32_TID 0x24                       /* thread id in the 32-bit TEB (0x48 in the 64-bit one) */
 typedef struct { uint64_t base, size, entry, slot; char name[]; } w64_mod;
 typedef struct w32_reg { const char *dll, *name; uint64_t (*fn)(uint32_t *a); uint32_t argbytes, ordinal, flags; } w32_reg;

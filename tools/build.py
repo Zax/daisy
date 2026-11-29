@@ -309,6 +309,16 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
         # arm64: the x86-64 glue is replaced by runtime/arm64/glue.c, and nothing is linked below 4 GB (arm64 macOS
         # refuses a small page zero); guest memory is a window the glue maps (runtime/pe2.h)
         srcs = [f for f in srcs if not f.endswith('.s')] + [os.path.join(rt, 'arm64', 'glue.c')]
+        # the window layer's functions get typed arm64 invokers (runtime/w32glue.m call16); each file is compiled
+        # as a wrapper that includes it, so the invokers see its static functions
+        defs = (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else [])
+        for k, f in enumerate(srcs):
+            if os.path.basename(f) in ('gui32.m', 'gui32_font.m', 'w32glue.m'):
+                o = os.path.join(outdir, 'a64inv_' + os.path.basename(f))
+                r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'tools', 'a64thunks.py'), '--invokers', f, o, '-I', rt] + defs, capture_output=True, text=True)
+                if r.returncode: return r
+                print(r.stdout.strip().splitlines()[0] if r.stdout.strip() else f'{f}: no invokers')
+                srcs[k] = o
         cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
               ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface', '-Wl,-w',
                '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security']
