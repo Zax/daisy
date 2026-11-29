@@ -129,27 +129,32 @@ answer, and a deliberately changed line must be caught. Programs named `win*` op
 `WINDOWED=1`; `NORUN=1` converts without running (a headless Mac), and `tests/arm64/runwin.sh <work>` later runs and
 compares what was built, on a Mac with a display. `wingui32` is `win32.exe` built with the full 32-bit window layer.
 
-`tests/arm64/certify.py <work>` is the instruction certifier: 1,749 instruction forms (every width and operand kind
-the lifter handles: integer, flags, string, stack, SSE/SSE2), 16 register, flag, xmm and memory states each, run as
-x86 code (Rosetta) and as lifted arm64 code; every general register, the defined flags, DF, every xmm register,
-MXCSR's control bits and 512 bytes of memory are compared. 32-bit forms are checked against the same text assembled
-for 64-bit mode with 32-bit operands. Not covered: x87, branches (setcc/cmovcc check the conditions), cpuid/rdtsc,
-MXCSR exception flags. Where Rosetta disagrees with the Intel manual (cmpxchg's CF/PF/AF/SF/OF) the lifter follows
-the manual and the certifier says it did not compare them. An Intel Mac would be the better truth for the rest.
+`tests/arm64/certify.py <work>` is the instruction certifier: 2,063 instruction forms (every width and operand kind
+the lifter handles: integer, flags, string, stack, SSE/SSE2, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
+indirect jumps and calls, ret), 16 register, flag, xmm, x87 and memory states each, run as x86 code (Rosetta) and as
+lifted arm64 code. Every general register, the defined flags, DF, every xmm register, MXCSR's control bits, 512 bytes
+of memory, the x87 stack (top, tags, values, the control word, C0-C3 where the manual defines them) and, for a branch,
+which way it went are compared. Transcendental x87 results are compared to 4 ulp. 32-bit forms are checked against the
+same text assembled for 64-bit mode with 32-bit operands. A changed register, a branch taken the other way and a changed
+x87 register must each be caught. Not covered: cpuid/rdtsc and MXCSR exception flags. Where Rosetta disagrees with the
+Intel manual (cmpxchg's CF/PF/AF/SF/OF) the certifier says it did not compare them. An Intel Mac would be the better
+truth.
+
+`tests/arm64/speed.py <work> <bench dir>` times `con32`/`con64` and `con32.c` built with `-DBENCH` (its kernels in a
+loop) natively for arm64, natively for x86-64 under Rosetta, through the DAISY x86-64 path and through the arm64 path:
+medians of 5 runs, every variant must print the same.
 
 ## 6. Next
 
-1. **Hardware faults inside lifted code** (a null dereference in a `__try`): the fault happens in lifted code, so the
-   guest state has to be recovered at the faulting block before the SEH dispatcher can run. Today the handler reports
-   the fault and stops.
-2. **Universal 64-bit output** (`--arch universal` for 64-bit programs falls back to x86-64 today) and callbacks with
-   floating point arguments through the fault path (integer arguments only now).
-3. **x87 in the certifier**, and running the certifier against an Intel Mac.
-4. **Speed**: registers across blocks through `cpu_t` cost a load and store per block. Passing them as arguments
-   with `preserve_none` keeps them in arm64 registers across tail calls; block merging and direct calls for
-   functions that return normally would remove most dispatches.
-5. **Self-modifying and run-time-made code** (Delphi window procedure thunks are handled by pattern, as on x86-64):
+1. **Callbacks the runtime stores** (a window class's procedure, a pointer in a structure) still reach the program
+   through the fault path, which costs a signal per call; typed callback parameters no longer do. Floating point
+   arguments to a callback are not passed on either path.
+2. **Speed**: a native-to-program callback costs about 190 ns (bench64 1.96 s against 0.46 s without callbacks).
+   Registers across blocks go through `cpu_t`; passing them as arguments with `preserve_none` would keep them in arm64
+   registers across tail calls, and block merging would remove most dispatches.
+3. **Self-modifying and run-time-made code** (Delphi window procedure thunks are handled by pattern, as on x86-64):
    anything else needs a fallback interpreter.
+4. Running the certifier against an Intel Mac.
 
 ## Status
 
@@ -159,25 +164,42 @@ Run on an Apple silicon Mac (macOS 26.5), `tests/arm64/diff.sh <32-bit exes> <wo
 ok   con32_sse: 29 lines, the same on x86-64 and arm64
 ok   con32_x87: 29 lines, the same on x86-64 and arm64
 ok   con64: 29 lines, the same on x86-64 and arm64 (64-bit runtime)
-ok   seh64: 9 lines, the same on x86-64 and arm64 (64-bit runtime)
+ok   fault64 (x86_64): prints what Windows does
+ok   fault64 (arm64): prints what Windows does
+ok   seh64: 11 lines, the same on x86-64 and arm64 (64-bit runtime)
 ok   control: a changed line is caught
-PASS 4 programs
+PASS 5 programs
 ```
 
-`tests/arm64/certify.py`: `1749 forms x 16 states = 27984 runs: 1749 forms identical, 0 differ, 0 not lifted`.
-Its first run found 53 differing forms, all fixed: NaN results of SSE arithmetic and square roots (x86's negative
-"indefinite" NaN), rcr's OF, the upper half of a 32-bit register after a shift or rotate by 0 and after cmpxchg, and
-cmpxchg8b writing edx:eax on success.
+`tests/arm64/certify.py`: `2063 forms x 16 states = 33008 runs: 2063 forms identical, 0 differ, 0 not lifted`. It found
+53 differing forms at first and more once x87 was in, all fixed: NaN results of SSE and x87 arithmetic and square roots
+(x86's negative "indefinite" NaN), rcr's OF, the upper half of a 32-bit register after a shift or rotate by 0 and after
+cmpxchg, cmpxchg8b writing edx:eax on success, fprem/fprem1's quotient bits and partial remainder, fxtract of 0, infinity
+and NaN, fxam's classes, and rcpss/rsqrtss on tiny inputs.
+
+`tests/arm64/speed.py` (Apple M4, seconds, medians of 5):
+
+| program | native arm64 | native x86-64 (Rosetta) | DAISY x86-64 | DAISY arm64 |
+|---|---|---|---|---|
+| con32 | 0.004 | 0.009 | 0.015 | 0.007 |
+| con64 | 0.004 | 0.008 | 0.014 | 0.007 |
+| bench32 | 0.578 | 0.641 | 0.762 | 0.697 |
+| bench64 | 0.586 | 0.650 | 0.716 | 1.963 |
+| bench64 without qsort | 0.551 | 0.577 | 0.654 | 0.461 |
+
+Precise fault state costs nothing measurable (bench64 without it: 1.942).
 
 - **32-bit programs**: lifted and linked with the full DAISY runtime by `tools/build.py --arch arm64` into a native
   arm64 Mach-O. The window layer's functions are called through typed invokers made by `tools/a64thunks.py
   --invokers` (arm64 packs stack arguments by size, so the x86-64 path's sixteen-integer call was wrong past the eighth
   argument).
-- **64-bit programs**: `tools/daisy64.py --arch arm64` lifts the program and builds DAISY's 64-bit runtime for arm64.
-  Every `WINAPI64` function gets a thunk made at build time (`tools/a64thunks.py`) that reads the Windows x64
-  arguments from the lifted program's registers and stack; calls into the program go through `a64_call64`, or through
-  the fault handler when a native calls a guest pointer directly. Exceptions, unwinding, setjmp/longjmp, threads and
-  fibers run on the lifted register file.
+- **64-bit programs**: `tools/daisy64.py --arch arm64` lifts the program and builds DAISY's 64-bit runtime for arm64;
+  `--arch universal` builds both and joins them with lipo. Every `WINAPI64` function gets a thunk made at build time
+  (`tools/a64thunks.py`) that reads the Windows x64 arguments from the lifted program's registers and stack and turns a
+  program function pointer passed as a typed parameter into a native entry point; calls into the program go through
+  `a64_call64`, or through the fault handler when a native calls a guest pointer directly. Exceptions, unwinding,
+  setjmp/longjmp, threads and fibers run on the lifted register file, and a memory fault in lifted code is an access
+  violation with the exact context (the lifter stores the changed registers before each access that can fault).
 - **Windowed programs** (`win32`, `wingui32`, `win64`) build for arm64 on a headless Mac; they have not been run on a
   Mac with a display yet.
 - **Not yet run**: real games, and lift coverage on large real 64-bit programs.
