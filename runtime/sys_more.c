@@ -571,10 +571,6 @@ static uint64_t callnat(const char *dll, const char *name, uint32_t *args) {
 #define CALLK(name, ...) callnat("kernel32.dll", #name, (uint32_t[]){__VA_ARGS__})
 NATIVE(kernel32, InitializeCriticalSectionEx, 3) { CALLK(InitializeCriticalSection, a[0]); return 1; }
 /* fiber-local storage on thread-local slots (the per-thread destructor callback is not run) */
-NATIVE(kernel32, FlsAlloc, 1) { return (uint32_t)CALLK(TlsAlloc, 0); }
-NATIVE(kernel32, FlsFree, 1) { return (uint32_t)CALLK(TlsFree, a[0]); }
-NATIVE(kernel32, FlsGetValue, 1) { return (uint32_t)CALLK(TlsGetValue, a[0]); }
-NATIVE(kernel32, FlsSetValue, 2) { return (uint32_t)CALLK(TlsSetValue, a[0], a[1]); }
 NATIVE(kernel32, EncodePointer, 1) { return a[0]; }
 NATIVE(kernel32, DecodePointer, 1) { return a[0]; }
 NATIVE(kernel32, EncodeSystemPointer, 1) { return a[0]; }

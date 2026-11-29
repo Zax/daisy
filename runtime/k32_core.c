@@ -110,15 +110,39 @@ NATIVE(kernel32, GlobalMemoryStatus, 1) {
 }
 
 /* ---------------- TLS ---------------- */
-static uint64_t g_tlsmask; static pthread_mutex_t g_tl = PTHREAD_MUTEX_INITIALIZER;
-NATIVE(kernel32, TlsAlloc, 0) {
+/* Windows has 64 TLS slots in the TEB plus 1024 expansion slots, and a separate FLS table of 4080. FLS used to share
+   the 64: every DLL with its own C runtime takes an FLS slot, and Reactive Drop's ~60 Source DLLs ran out, so
+   missionchooser.dll's C runtime refused to start (FlsAlloc = -1, DllMain FALSE). Expansion and FLS values live in
+   per-thread arrays; slots below 64 stay in the TEB, where code may read them directly. */
+#define NTLS (64 + 1024)
+#define NFLS 4080
+static uint8_t g_tlsused[NTLS], g_flsused[NFLS]; static pthread_mutex_t g_tl = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local uint32_t *t_tlsx, *t_fls;
+static uint32_t slot_alloc(uint8_t *used, uint32_t n) {
     pthread_mutex_lock(&g_tl);
-    for (int i = 0; i < 64; i++) if (!(g_tlsmask >> i & 1)) { g_tlsmask |= 1ull << i; pthread_mutex_unlock(&g_tl); return i; }
-    pthread_mutex_unlock(&g_tl); return 0xffffffff;
+    for (uint32_t i = 0; i < n; i++) if (!used[i]) { used[i] = 1; pthread_mutex_unlock(&g_tl); return i; }
+    pthread_mutex_unlock(&g_tl); set_last_error(8); return 0xffffffff;   /* ERROR_NOT_ENOUGH_MEMORY */
 }
-NATIVE(kernel32, TlsFree, 1) { pthread_mutex_lock(&g_tl); g_tlsmask &= ~(1ull << (a[0] & 63)); pthread_mutex_unlock(&g_tl); return 1; }
-NATIVE(kernel32, TlsGetValue, 1) { set_last_error(0); return a[0] < 64 ? *teb32(TEB_TLSSLOTS + 4 * a[0]) : 0; }
-NATIVE(kernel32, TlsSetValue, 2) { if (a[0] >= 64) return 0; *teb32(TEB_TLSSLOTS + 4 * a[0]) = a[1]; return 1; }
+static uint32_t *slot_ref(uint32_t **arr, uint32_t n, uint32_t i, int make) {
+    if (!*arr) { if (!make) return 0; *arr = calloc(n, 4); if (!*arr) return 0; }
+    return *arr + i;
+}
+NATIVE(kernel32, TlsAlloc, 0) { return slot_alloc(g_tlsused, NTLS); }
+NATIVE(kernel32, TlsFree, 1) { if (a[0] >= NTLS) return 0; pthread_mutex_lock(&g_tl); g_tlsused[a[0]] = 0; pthread_mutex_unlock(&g_tl); return 1; }
+NATIVE(kernel32, TlsGetValue, 1) {
+    set_last_error(0);
+    if (a[0] < 64) return *teb32(TEB_TLSSLOTS + 4 * a[0]);
+    uint32_t *v = a[0] < NTLS ? slot_ref(&t_tlsx, NTLS - 64, a[0] - 64, 0) : 0; return v ? *v : 0;
+}
+NATIVE(kernel32, TlsSetValue, 2) {
+    if (a[0] < 64) { *teb32(TEB_TLSSLOTS + 4 * a[0]) = a[1]; return 1; }
+    uint32_t *v = a[0] < NTLS ? slot_ref(&t_tlsx, NTLS - 64, a[0] - 64, 1) : 0; if (!v) return 0; *v = a[1]; return 1;
+}
+/* FLS callbacks (run at thread exit) are not called, as before */
+NATIVE(kernel32, FlsAlloc, 1) { return slot_alloc(g_flsused, NFLS); }
+NATIVE(kernel32, FlsFree, 1) { if (a[0] >= NFLS) return 0; pthread_mutex_lock(&g_tl); g_flsused[a[0]] = 0; pthread_mutex_unlock(&g_tl); return 1; }
+NATIVE(kernel32, FlsGetValue, 1) { set_last_error(0); uint32_t *v = a[0] < NFLS ? slot_ref(&t_fls, NFLS, a[0], 0) : 0; return v ? *v : 0; }
+NATIVE(kernel32, FlsSetValue, 2) { uint32_t *v = a[0] < NFLS ? slot_ref(&t_fls, NFLS, a[0], 1) : 0; if (!v) return 0; *v = a[1]; return 1; }
 
 /* ---------------- interlocked ---------------- */
 NATIVE(kernel32, InterlockedIncrement, 1) { return (uint32_t)atomic_fetch_add((_Atomic int32_t *)P(a[0]), 1) + 1; }
