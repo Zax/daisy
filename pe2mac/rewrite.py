@@ -413,6 +413,11 @@ class Rewriter:
                 for op in ins.operands:
                     if op.type == X.X86_OP_MEM and op.mem.disp and (op.mem.disp & 0xffffffff) == pe.u32(r + ins.disp_offset):
                         self.data_targets.add((op.mem.disp & 0xffffffff) - pe.base)
+        # a relocation target that itself begins with a relocated pointer is a pointer table, never code: no instruction
+        # starts with a 4-byte address. msvcp140 keeps its vtables in .text; std::locale's was decoded as code, its
+        # address became the rewritten code's, and the first virtual call read code bytes as a pointer.
+        for t in reloc_targets:
+            if t - pe.base in pe.relocs and pe.is_exec(t - pe.base): self.data_targets.add(t - pe.base)
         self.stats = dict(instructions=len(self.insns), entries=len(self.entries), reloc_starts_kept=kept,
                           reloc_starts_dropped=dropped)
 
