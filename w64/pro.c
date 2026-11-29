@@ -106,7 +106,7 @@ K(GetConsoleCursorInfo, int, void *h, uint32_t *o) { o[0] = 25; o[1] = 1; return
 K(SetConsoleCursorInfo, int, void *h, void *o) { return 1; }
 K(GetNumberOfConsoleInputEvents, int, void *h, uint32_t *n) { *n = 0; return 1; }
 K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { return ((WINAPI64 uint32_t (*)(uint32_t, void *, int, uint32_t))w64_native_fn("KERNEL32.dll", "WaitForMultipleObjects"))(n, h, all, ms); }
-typedef struct { void *f, *a; } qwi; static void *qrun(void *p) { qwi q = *(qwi *)p; free(p); w64_thread_attach(); ((WINAPI64 uint32_t (*)(void *))q.f)(q.a); return 0; }
+typedef struct { void *f, *a; } qwi; static void *qrun(void *p) { qwi q = *(qwi *)p; free(p); w64_thread_attach(); ((WINAPI64 uint32_t (*)(void *))A64_FN(q.f))(q.a); return 0; }
 K(QueueUserWorkItem, int, void *f, void *a, uint32_t fl) { qwi *q = malloc(sizeof *q); q->f = f; q->a = a; pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); if (pthread_create(&t, &at, qrun, q)) { free(q); err(8); return 0; } return 1; }
 K(HeapQueryInformation, int, void *h, int c, uint32_t *o, uint64_t n, uint64_t *r) { if (o && n >= 4) *o = 2; if (r) *r = 4; return 1; }
 K(RtlCaptureStackBackTrace, uint16_t, uint32_t s, uint32_t n, void **o, uint32_t *h) { return 0; }

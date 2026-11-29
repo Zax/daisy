@@ -127,7 +127,7 @@ struct voice { void **vt; int kind, dead; struct xa *x; uint32_t ch, rate, stage
 typedef struct xa { void **vt; int ref, v27; pthread_mutex_t m; voice *v[MAXV]; int nv; voice *master; AudioQueueRef q; pthread_t th; int run; uint64_t pass; void **ecb[4]; } xa;
 static voice *g_dead[MAXV]; static int g_ndead;
 /* the engine lock is never held while the game's own callbacks run */
-static void vcb(xa *x, voice *v, int slot, uint64_t a) { if (!v->cb) return; void **vt = *(void ***)v->cb; pthread_mutex_unlock(&x->m); ((H void (*)(void *, uint64_t))vt[slot])(v->cb, a); pthread_mutex_lock(&x->m); }
+static void vcb(xa *x, voice *v, int slot, uint64_t a) { if (!v->cb) return; void **vt = *(void ***)v->cb; pthread_mutex_unlock(&x->m); ((H void (*)(void *, uint64_t))A64_FN(vt[slot]))(v->cb, a); pthread_mutex_lock(&x->m); }
 static const int ad1[7] = {256, 512, 0, 192, 240, 460, 392}, ad2[7] = {0, -256, 0, 64, 0, -208, -232}, adt[16] = {230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230};
 static int16_t *adpcm(const uint8_t *s, uint32_t len, uint32_t ch, uint32_t al, uint32_t *frames) {
     uint32_t spb = (al - 7 * ch) * 2 / ch + 2, nb = len / al; int16_t *o = malloc((size_t)(nb ? nb : 1) * spb * ch * 2), *w = o;
@@ -150,7 +150,7 @@ static void srcmix(xa *x, voice *v) {
         if (v->pos >= lim) { double over = v->pos - lim; if (loop && le > b->lb) { if (b->lc != 255) b->lc--; v->pos = b->lb + fmod(over, le - b->lb); uint64_t c = b->ctx; vcb(x, v, 5, c); } else { uint64_t c = b->ctx; int eos = b->fl & 0x40; popbuf(v); v->pos = over < 1 ? over : 0; if (eos) { v->pos = 0; v->played = 0; } vcb(x, v, 4, c); if (eos) vcb(x, v, 2, 0); } } }
     if (any && !v->dead) vsend(v, out, QN); if (!v->dead) vcb(x, v, 1, 0); }
 static int bystage(const void *a, const void *b) { return (int)(*(voice **)a)->stage - (int)(*(voice **)b)->stage; }
-static void ecb(xa *x, int s) { for (int i = 0; i < 4; i++) if (x->ecb[i]) { void **vt = *(void ***)x->ecb[i]; void *o = x->ecb[i]; pthread_mutex_unlock(&x->m); ((H void (*)(void *))vt[s])(o); pthread_mutex_lock(&x->m); } }
+static void ecb(xa *x, int s) { for (int i = 0; i < 4; i++) if (x->ecb[i]) { void **vt = *(void ***)x->ecb[i]; void *o = x->ecb[i]; pthread_mutex_unlock(&x->m); ((H void (*)(void *))A64_FN(vt[s]))(o); pthread_mutex_lock(&x->m); } }
 static void xcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { xa *x = u; w64_thread_attach(); pthread_mutex_lock(&x->m); x->th = pthread_self(); x->pass++; float *d = b->mAudioData; memset(d, 0, b->mAudioDataByteSize = QN * 8);
     if (x->run && x->master) { ecb(x, 0); voice *l[MAXV], *sm[64]; int n = 0, ns = 0; for (int i = 0; i < x->nv; i++) { voice *v = x->v[i]; if (v->kind == 0) l[n++] = v; else { memset(v->mix, 0, sizeof v->mix); if (v->kind == 1 && ns < 64) sm[ns++] = v; } }
         for (int i = 0; i < n; i++) if (!l[i]->dead) srcmix(x, l[i]); qsort(sm, ns, sizeof *sm, bystage); for (int i = 0; i < ns; i++) if (!sm[i]->dead) vsend(sm[i], sm[i]->mix, QN);

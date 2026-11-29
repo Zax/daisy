@@ -36,6 +36,14 @@ static inline uint64_t a64_slot(cpu_t *c, int k) {
 }
 /* a native entry point that calls the program's function at p (p itself when it is not the program's) */
 void *a64_cb(void *p);
+void *a64_cbm(void *p, unsigned fp_mask);           /* bit k: the callback's argument k is floating point */
+#define A64_FN(p) ((__typeof__(p))a64_cb((void *)(p)))  /* a stored pointer of the program, before our code calls it */
+/* the Windows positions of a callback's first 8 arguments from arm64's registers: integer arguments come from x0-x7
+   in order and floating point ones from d0-d7 in order, whatever their position */
+static inline void a64_cb_args(unsigned fp_mask, const uint64_t *x, const uint64_t *d, uint64_t *out) {
+    int xi = 0, di = 0;
+    for (int k = 0; k < 8; k++) out[k] = (fp_mask >> k & 1) ? d[di++] : x[xi++];
+}
 static inline void a64_in(void *v, size_t n, int real, int k, cpu_t *c) {
     if (real && k < 4) { memcpy(v, &c->x[k], n); return; }
     uint64_t s = a64_slot(c, k);

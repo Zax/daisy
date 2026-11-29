@@ -30,6 +30,7 @@ void w64_seh_init(void); void w64_seh_thread(void); int w64_run(const w64_mod *m
 #ifndef __aarch64__
 #define WCALL(p, h, m, wp, lp) ((wndproc)(p))((void *)(h), (m), (wp), (lp))
 #define GCALL(type, f, n, ...) (f)(__VA_ARGS__)
+#define A64_FN(p) (p)                            /* the program's code is callable as it is */
 #endif
 #define W32_PROC(p) (p)
 #define W32_LOW(p, n) (p)

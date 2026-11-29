@@ -141,6 +141,27 @@ def fnptr(ts, name):
     return False
 
 
+def fpmask(ts, name):
+    """bit k set: argument k of the function pointer parameter name is float or double (passed by value)"""
+    ts = [t for t in strip_attrs(ts) if t not in ('const', 'volatile', 'restrict', '__restrict')]
+    for k in range(len(ts) - 4):
+        if ts[k:k + 5] == ['(', '*', name, ')', '(']:
+            args, cur, depth = [], [], 0
+            for t in ts[k + 5:]:
+                if t == '(': depth += 1
+                elif t == ')':
+                    if depth == 0: break
+                    depth -= 1
+                if t == ',' and depth == 0: args.append(cur); cur = []
+                else: cur.append(t)
+            args.append(cur)
+            m = 0
+            for j, a in enumerate(args[:8]):
+                if ('double' in a or 'float' in a) and '*' not in a and '(' not in a: m |= 1 << j
+            return m
+    return 0
+
+
 def thunk(name, ret, ps, var):
     rt = ' '.join(ret)
     # the thunk's own names cannot be a parameter's or a macro of the file's: a64c_, a64h_, a64r_
@@ -157,8 +178,9 @@ def thunk(name, ret, ps, var):
         names.append(nm)
         body.append(f'    {decl}; a64_in(&{nm}, sizeof {nm}, A64_REAL({nm}), {k} + a64h_, a64c_);')
         if fnptr(p, nm):
-            # the program's function pointer becomes a native entry point, so our code calls it without a fault
-            body.append(f'    {nm} = (__typeof__({nm}))a64_cb((void *){nm});')
+            # the program's function pointer becomes a native entry point, so our code calls it without a fault;
+            # the mask says which of its arguments are floating point (arm64 passes those in d registers)
+            body.append(f'    {nm} = (__typeof__({nm}))a64_cbm((void *){nm}, {fpmask(p, nm)});')
     if var:
         body.append(f'    a64_va = a64_va_at(a64c_, {len(ps)} + a64h_);')
     call = f'{name}({", ".join(names)})'

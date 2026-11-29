@@ -117,7 +117,7 @@ static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *mar
     for (int k = 0; k < 4; k++) { c->r[reg[k]] = k < n ? args[k] : 0; memset(&c->x[k], 0, 16); if (k < n) c->x[k].q[0] = args[k]; }
     c->r[4] = sp; c->eip = fn; c->depth++;
     level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
-    setjmp(lv.jb);                               /* a resume (exception, longjmp) into this level comes back here */
+    _setjmp(lv.jb);                              /* (no signal mask: a system call per callback) a resume (exception, longjmp) into this level comes back here */
     a64_go(t_cpu);
     t_lv = lv.up;
     uint64_t rax = t_cpu->r[0]; t_x0 = t_cpu->x[0];
@@ -130,7 +130,7 @@ static __attribute__((noreturn)) void resume(cpu_t *c) {
     level *l = t_lv;
     while (l && c->r[4] >= l->entry_rsp) l = l->up;
     if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)c->r[4]); _exit(71); }
-    t_lv = l; longjmp(l->jb, 1);
+    t_lv = l; _longjmp(l->jb, 1);
 }
 
 /* ---------------------------------------------------------------- the dispatcher */
@@ -275,8 +275,22 @@ __asm__(".text\n.p2align 2\n.globl _a64_fault_tramp\n_a64_fault_tramp:\n"
    and the call takes the fault path. */
 __asm__(".text\n.p2align 2\n.globl _a64_cbslots\n_a64_cbslots:\n"
         ".set a64cbn, 0\n.rept 4096\n movz x16, #a64cbn\n b La64cb\n.set a64cbn, a64cbn + 1\n.endr\n"
-        "La64cb:\n adrp x17, _a64_cbtgt@PAGE\n add x17, x17, _a64_cbtgt@PAGEOFF\n ldr x16, [x17, x16, lsl #3]\n b _a64_fault_tramp\n");
-void *a64_cb(void *p) {
+        "La64cb:\n b _a64_slot_tramp\n");
+/* a slot's call: x0-x7 and d0-d7 as the native caller left them (arm64 numbers integer and floating point arguments
+   separately); the callback's type (bit k set = argument k is floating point) puts each in its Windows position */
+static uint8_t a64_cbmask[A64_CBN];
+uint64_t a64_slot_call(uint64_t i, const uint64_t *x, const uint64_t *d) {
+    uint64_t a[8]; a64_cb_args(a64_cbmask[i], x, d, a);
+    return run(a64_cbtgt[i], 8, a, a64_end);
+}
+__asm__(".text\n.p2align 2\n_a64_slot_tramp:\n"
+        " stp x29, x30, [sp, #-16]!\n mov x29, sp\n sub sp, sp, #128\n"
+        " stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
+        " stp d0, d1, [sp, #64]\n stp d2, d3, [sp, #80]\n stp d4, d5, [sp, #96]\n stp d6, d7, [sp, #112]\n"
+        " mov x0, x16\n mov x1, sp\n add x2, sp, #64\n bl _a64_slot_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
+        " add sp, sp, #128\n ldp x29, x30, [sp], #16\n ret\n");
+void *a64_cb(void *p) { return a64_cbm(p, 0); }
+void *a64_cbm(void *p, unsigned mask) {
     static uint64_t key[2 * A64_CBN]; static uint16_t val[2 * A64_CBN]; static uint32_t used; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     uint64_t a = (uint64_t)(uintptr_t)p;
     if (!a || !reg_at(a)) return p;                       /* ours, or null */
@@ -292,7 +306,7 @@ void *a64_cb(void *p) {
         if (key[k] == a) { r = (char *)a64_cbslots + 8 * val[k]; break; }
         if (key[k]) continue;
         if (used < A64_CBN) {
-            a64_cbtgt[used] = a; val[k] = (uint16_t)used;
+            a64_cbtgt[used] = a; a64_cbmask[used] = (uint8_t)mask; val[k] = (uint16_t)used;
             __atomic_store_n(&key[k], a, __ATOMIC_RELEASE);  /* published after its slot is filled */
             r = (char *)a64_cbslots + 8 * used++;
         }
