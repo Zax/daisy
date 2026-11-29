@@ -2,6 +2,7 @@
    Interface methods are thiscall: the object is in ecx, which the native bridge leaves in the TEB (TEB_ECX).
    The build leaves this file out unless the game has steam_api.dll. */
 #include "pe2.h"
+#include <dlfcn.h>
 #include "w32heap.h"
 #include "../w64/steamcore.h"
 
@@ -35,8 +36,17 @@ static void *st_u32(void) {
     return g_st_nopobj;
 }
 /* a method Steam for Mac leaves empty in its table (its HTML surface has some) returns 0, said once */
+static int st_vt_ok(void **vt) {   /* a real method table lies inside a loaded library */
+    static void **good[64]; static int ng; for (int i = 0; i < ng; i++) if (good[i] == vt) return 1;
+    Dl_info di; if (!vt || !dladdr(vt, &di)) return 0; if (ng < 64) good[ng++] = vt; return 1;
+}
 static void *st_slot32(int slot) {
-    void *f = (*(void ***)st_u32())[slot]; if (f) return f;
+    void *u = st_u32(); void **vt = *(void ***)u;
+    if (u != (void *)g_st_nopobj && !st_vt_ok(vt)) {
+        static int said; if (said++ < 8) fprintf(stderr, "steam: object %#x holds %p, whose method table %p is in no library (the call returns 0)\n", *teb32(TEB_ECX), u, (void *)vt);
+        return (void *)st_nop;
+    }
+    void *f = vt[slot]; if (f) return f;
     static uint8_t said[256]; if (slot < 256 && !said[slot]) { said[slot] = 1; fprintf(stderr, "steam: Steam for Mac has no method in slot %d of this interface (it returns 0)\n", slot); }
     return (void *)st_nop;
 }
