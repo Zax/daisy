@@ -45,5 +45,11 @@ cat > "$C/Info.plist" <<'P'
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Windows game</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>None</string><key>LSItemContentTypes</key><array><string>public.item</string><string>public.folder</string></array></dict></array>
 </dict></plist>
 P
+# codesign --deep does not reach loose executables in Resources, and Apple silicon kills an arm64 binary that is
+# unsigned or whose signature no longer matches (Rosetta lets an x86_64 one run): the interpreters were edited above,
+# 7zz comes unsigned, and capstone's library is copied from a wheel
+for f in "$C"/Resources/py/*/bin/python3.12 "$C"/Resources/py/*/lib/python3.12/site-packages/capstone/lib/libcapstone.dylib "$C/Resources/bin/7zz"; do
+    codesign -s - -f "$f" || { echo "could not sign $f" >&2; exit 1; }
+done
 codesign -s - -f --deep "$O" 2>/dev/null
 echo "built $O"
