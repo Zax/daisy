@@ -22,6 +22,7 @@ device *g_dev;
 /* ---------------- formats (unsupported packed 16-bit formats are widened to BGRA8 on upload) ---------------- */
 #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
 static const fmtinfo FMTS[] = {
+    {20, MTLPixelFormatBGRA8Unorm, 3, 1, CV_888, 0, 0, {0}, 0},   /* R8G8B8: 3 bytes a texel (b, g, r), no 24-bit format in Metal */
     {21, MTLPixelFormatBGRA8Unorm, 4, 1, 0, 0, 0, {0}, 0},
     {22, MTLPixelFormatBGRA8Unorm, 4, 1, 0, 0, 0, SWZ(Red, Green, Blue, One), 1},
     {23, MTLPixelFormatBGRA8Unorm, 2, 1, CV_565, 0, 0, {0}, 0},
@@ -217,6 +218,7 @@ static uint8_t *lock_sub(device *d, res *t, uint32_t l, uint32_t face, uint32_t 
 }
 static void convert_row(const fmtinfo *fi, const uint8_t *src, uint8_t *dst, uint32_t w) {
     const uint16_t *s = (const uint16_t *)src;
+    if (fi->cv == CV_888) { for (uint32_t x = 0; x < w; x++) { dst[4 * x] = src[3 * x]; dst[4 * x + 1] = src[3 * x + 1]; dst[4 * x + 2] = src[3 * x + 2]; dst[4 * x + 3] = 255; } return; }
     for (uint32_t x = 0; x < w; x++) {
         uint16_t v = s[x]; uint8_t r, g, b, a;
         switch (fi->cv) {

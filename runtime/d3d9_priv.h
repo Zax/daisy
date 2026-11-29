@@ -13,7 +13,7 @@
 #define E_NOINTERFACE 0x80004002u
 #define S_FALSE 1
 
-enum { CV_NONE, CV_565, CV_1555, CV_X1555, CV_4444 };
+enum { CV_NONE, CV_565, CV_1555, CV_X1555, CV_4444, CV_888 };
 typedef struct { uint32_t d3d; MTLPixelFormat mtl; uint8_t bpp, block, cv, depth, stencil; MTLTextureSwizzleChannels sw; uint8_t has_sw; } fmtinfo;
 
 enum { K_SURF = 1, K_TEX, K_CUBE, K_VOL, K_VB, K_IB, K_DECL, K_VS, K_PS, K_QUERY, K_SB, K_SWAP, K_VOLUME };

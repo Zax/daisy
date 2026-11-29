@@ -40,7 +40,11 @@ NATIVE(kernel32, GetFileType, 1) {
 static char g_cwd[1024] = "C:\\data";
 static void norm_win(const char *in, char *out, size_t cap) {
     char tmp[2048];
-    if (isalpha((unsigned char)in[0]) && in[1] == ':') snprintf(tmp, sizeof tmp, "%s", in);
+    /* "C:name" (no separator after the colon) is relative to the current directory of that drive: Source asks for
+       the full path of "C:." to find its base folder, and "C:\\" sent it looking for its files one level too high */
+    if (isalpha((unsigned char)in[0]) && in[1] == ':' && in[2] != '\\' && in[2] != '/' && toupper((unsigned char)in[0]) == toupper((unsigned char)g_cwd[0]))
+        snprintf(tmp, sizeof tmp, "%s\\%s", g_cwd, in + 2);
+    else if (isalpha((unsigned char)in[0]) && in[1] == ':') snprintf(tmp, sizeof tmp, "%s", in);
     else if (in[0] == '\\' || in[0] == '/') snprintf(tmp, sizeof tmp, "%.2s%s", g_cwd, in);
     else snprintf(tmp, sizeof tmp, "%s\\%s", g_cwd, in);
     for (char *p = tmp; *p; p++) if (*p == '/') *p = '\\';
