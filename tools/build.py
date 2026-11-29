@@ -124,12 +124,57 @@ def steam_ok(jobs):
     return r.returncode == 0
 
 
+VC32 = ('vcruntime140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
+        'msvcp140_codecvt_ids.dll', 'concrt140.dll', 'vcomp140.dll', 'vcruntime140_threads.dll')
+
+def crt_family(d):
+    d = d.lower().split('.')[0]
+    return d.startswith(('api-ms-win-crt-', 'ucrtbase', 'vcruntime')) or re.fullmatch(r'msvcr(t|\d*)d?', d) is not None
+
+def add_vc32(gamedir):
+    """Microsoft's x86 Visual C++ runtime (kit/sys32) for a program that uses it without shipping it: the C runtime
+    itself is runtime/crt32.c, but C++ exceptions, RTTI and the C++ library come from these DLLs, rewritten with the
+    program. Returns the ones added."""
+    src = os.environ.get('DAISY_SYS32') or os.path.join(HERE, 'sys32')
+    if not os.path.isdir(src): return []
+    sys.path.insert(0, HERE); from pe2mac.rewrite import PE
+    import struct
+    def imports(p):
+        try: pe = PE(p)
+        except Exception: return []
+        out = []; rva = pe.dirs[1][0]
+        while rva:
+            _, _, _, nm, _ = struct.unpack_from('<IIIII', pe.b, pe.off(rva)); rva += 20
+            if not nm: break
+            out.append(pe.b[pe.off(nm):].split(b'\0')[0].decode('latin1').lower())
+        return out
+    idx = lib_index(gamedir); want, crt = set(), False
+    for p in idx.values():
+        b = open(p, 'rb').read(4096)
+        try:
+            if b[:2] != b'MZ' or struct.unpack_from('<H', b, struct.unpack_from('<I', b, 0x3c)[0] + 4)[0] != 0x14c: continue
+        except struct.error: continue
+        for d in imports(p):
+            if d in idx: continue
+            if d in VC32: want.add(d)
+            elif crt_family(d): crt = True
+    if crt or want: want.add('vcruntime140.dll')
+    added, q = [], sorted(want)
+    while q:
+        d = q.pop(0)
+        if d in idx or d in added or not os.path.exists(os.path.join(src, d)): continue
+        dst = os.path.join(gamedir, d); subprocess.run(['/bin/cp', os.path.join(src, d), dst], check=True); added.append(d)
+        q += [x for x in imports(dst) if x in VC32]
+    if added: lib_index.cache_clear(); print('added the Visual C++ runtime:', ' '.join(added))
+    return added
+
 def main():
     plugin = '--plugin' in sys.argv
     gamedir, outdir, exe, dlls = sys.argv[1], sys.argv[2], sys.argv[3], [a for a in sys.argv[4:] if a != '--plugin']
     os.makedirs(outdir, exist_ok=True); optional = set()
     if dlls == ['--auto']:
-        need, opt = auto_modules(gamedir, exe); dlls = need + opt; optional = {prefix(d) for d in opt}
+        vc = add_vc32(gamedir)
+        need, opt = auto_modules(gamedir, exe); need += [d for d in vc if d not in need and d not in opt]; dlls = need + opt; optional = {prefix(d) for d in opt}
         print('modules:', ' '.join(dlls))
     jobs, regs, base = [], [], 0x01000000
     for name in [exe] + dlls:

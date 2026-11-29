@@ -12,6 +12,7 @@ for t in anticheat.py build.py build_dx11lib.py build_m32.py build_shaderlib.py 
 done
 mkdir -p "$C/Resources/kit/tests/w64"; cp "$H/tests/d3d11/post.m" "$C/Resources/kit/tests/d3d11/"; cp "$H/tests/w64/exe_main.c" "$H/tests/w64/plug_main.c" "$C/Resources/kit/tests/w64/"   # a program's entry, a 64-bit plug-in's entry
 rsync -a "${DAISY_SYS:-$HOME/Work/pe2mac-data/z64/sys}/" "$C/Resources/kit/sys/"
+rsync -a "${DAISY_SYS32:-$HOME/Work/pe2mac-data/z32/sys}/" "$C/Resources/kit/sys32/"   # the same runtime DLLs, x86
 # shader tools for Direct3D 12 and for Direct3D 11 tessellation/geometry stages: the DirectX shader compiler (LLVM licence),
 # our DXIL assembler, bytecode converter and Metal converter front end, Apple's Metal shader converter library
 # (its licence allows distributing the dylib for shader conversion); built for macOS 13 and later
@@ -38,7 +39,7 @@ cat > "$C/Info.plist" <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>DAISY</string><key>CFBundleIdentifier</key><string>systems.nullmoth.daisy</string>
 <key>CFBundleName</key><string>DAISY</string><key>CFBundleDisplayName</key><string>DAISY</string><key>CFBundleIconFile</key><string>daisy</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.1.1</string><key>CFBundleVersion</key><string>2</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.2</string><key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSHumanReadableCopyright</key><string>NullMoth</string>
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Windows game</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>None</string><key>LSItemContentTypes</key><array><string>public.item</string><string>public.folder</string></array></dict></array>

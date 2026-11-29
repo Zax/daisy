@@ -41,6 +41,12 @@ typedef struct { const char *dll, *name; pe2_fn fn; uint32_t argbytes; uint32_t 
     __attribute__((used, section("__DATA,pe2nat"))) static const pe2_native r_##dll##_##nm =                     \
         {#dll ".dll", #nm, n_##dll##_##nm, bytes, ord, fl};                                                      \
     static uint64_t n_##dll##_##nm(uint32_t *a)
+/* flags: 2 weak, 4 pops st0 into TEB_ARG0, 8 also st1 into TEB_ARG1, 16 data (the loader takes the address fn returns),
+   32 arguments in xmm0/xmm1 and the result back in xmm0 */
+#define PE2_ST0  4
+#define PE2_ST1  8
+#define PE2_DATA 16
+#define PE2_SSE  32
 #define NATIVE(dll, nm, n)        PE2_REG(dll, nm, 4 * (n), 0, 0)
 #define CDECL(dll, nm)            PE2_REG(dll, nm, 0, 0, 0)
 #define NATIVE_ORD(dll, nm, o, n) PE2_REG(dll, nm, 4 * (n), o, 0)
@@ -56,6 +62,8 @@ typedef struct { const char *dll, *name; pe2_fn fn; uint32_t argbytes; uint32_t 
 #define TEB_PEB      0x30
 #define TEB_LASTERR  0x34
 #define TEB_TLSSLOTS 0xe10
+#define TEB_ARG1     0xfe0     /* x87/SSE arguments the bridge saved for PE2_ST0/ST1/SSE natives */
+#define TEB_ARG0     0xfe8
 #define TEB_FRET     0xff0     /* double result handed to the bridge (private) */
 #define TEB_FRETFLAG 0xff8
 #define TEB_ECX      0xffc     /* ecx at the last native call: the object of a thiscall method (steam32.c) */

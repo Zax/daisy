@@ -105,7 +105,18 @@ static uint32_t missing_stub(const char *dll, const char *name) {
 }
 
 /* DLL names compare without their extension: winspool.drv is registered as winspool.dll */
+/* the C runtime's many names (msvcrt, msvcr70-120 and their debug builds, ucrtbase, api-ms-win-crt-*, vcruntime140)
+   are all runtime/crt32.c, registered as msvcrt */
+static int crt_family(const char *d) {
+    size_t n = strcspn(d, ".");
+    if (!strncasecmp(d, "api-ms-win-crt-", 15) || (n >= 8 && !strncasecmp(d, "ucrtbase", 8)) || (n >= 9 && !strncasecmp(d, "vcruntime", 9))) return 1;
+    if (n < 6 || strncasecmp(d, "msvcr", 5)) return 0;
+    size_t i = 5; if (d[i] == 't' || d[i] == 'T') i++; else while (i < n && d[i] >= '0' && d[i] <= '9') i++;
+    if (i < n && (d[i] == 'd' || d[i] == 'D')) i++;
+    return i == n;
+}
 static int dll_cmp(const char *a, const char *b) {
+    if (crt_family(a)) a = "msvcrt.dll"; if (crt_family(b)) b = "msvcrt.dll";
     size_t la = strcspn(a, "."), lb = strcspn(b, ".");
     return la != lb || strncasecmp(a, b, la);
 }
@@ -128,6 +139,7 @@ static int native_index(const char *dll, const char *name, uint32_t ordinal) {
 }
 static uint32_t native_lookup(const char *dll, const char *name, uint32_t ordinal) {
     int i = native_index(dll, name, ordinal);
+    if (i >= 0 && (g_nat[i].flags & PE2_DATA)) return (uint32_t)g_nat[i].fn(0);
     return i < 0 ? 0 : native_stub((uint32_t)i);
 }
 /* the C entry of a registered native, for runtime code that calls another native directly */
@@ -183,10 +195,18 @@ static uint32_t export_of(uint32_t base, const char *name, uint32_t ordinal) {
     return c ? c : base + rva;
 }
 
+/* C++ exceptions, setjmp and RTTI: Microsoft's own vcruntime140.dll, which the build adds to a program that needs it */
+static const pe2_modreg *find_reg(const char *name);
+static uint32_t crt_cxx(const char *dll, const char *name, uint32_t ordinal) {
+    if (!crt_family(dll) || !find_reg("vcruntime140.dll")) return 0;
+    uint32_t h = pe2_load_library("vcruntime140.dll");
+    return h ? export_of(h, name, ordinal) : 0;
+}
 uint32_t pe2_get_proc(uint32_t h, const char *name, uint32_t ordinal) {
     if (mod_by_base(h)) return export_of(h, name, ordinal);
     const char *dll = pe2_module_name(h);
-    return dll ? native_lookup(dll, name, ordinal) : 0;
+    uint32_t a = dll ? native_lookup(dll, name, ordinal) : 0;
+    return a || !dll ? a : crt_cxx(dll, name, ordinal);
 }
 
 static const pe2_modreg *find_reg(const char *name) {
@@ -308,6 +328,7 @@ static uint32_t load_module(const char *name) {
             if (!e) break;
             const char *fn = (e & 0x80000000u) ? 0 : (char *)img + e + 2;
             uint32_t ord = e & 0xffff, addr = h ? export_of(h, fn, ord) : native_lookup(dll, fn, ord);
+            if (!addr && !h) addr = crt_cxx(dll, fn, ord);
             if (!addr) { char o[16]; snprintf(o, sizeof o, "#%u", ord); addr = missing_stub(dll, fn ? fn : o); }
             memcpy(img + ft + 4 * k, &addr, 4);
         }
@@ -513,7 +534,8 @@ void pe2_init(int argc, char **argv) {
         pe2_claim(r->desc->base, r->desc->base + sz);
         if (vm_allocate(mach_task_self(), &va, sz, VM_FLAGS_FIXED) != KERN_SUCCESS) fatal("cannot reserve the range of %s", r->name);
     }
-    for (uint32_t i = 0; i < g_nnat; i++) { pe2_argbytes[i] = g_nat[i].argbytes; }
+    for (uint32_t i = 0; i < g_nnat; i++) { pe2_argbytes[i] = g_nat[i].argbytes | (g_nat[i].flags & PE2_ST0 ? 1u << 31 : 0)
+                                                        | (g_nat[i].flags & PE2_ST1 ? 1u << 30 : 0) | (g_nat[i].flags & PE2_SSE ? 1u << 29 : 0); }
     if ((uint64_t)(uintptr_t)pe2_call_game >= 0x100000000ull) fatal("%s", "host code is above 4 GB (link with -image_base)");
     { unsigned long tsz = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__text", &tsz); g_text_lo = (uint64_t)(uintptr_t)t; g_text_hi = g_text_lo + tsz; }
     g_peb = pages_alloc(0x1000);

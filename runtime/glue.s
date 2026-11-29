@@ -82,7 +82,20 @@ _pe2_call_game:
 .globl _pe2_bridge
 _pe2_bridge:
     mov dword ptr [r15 + 0xffc], ecx      # TEB_ECX: thiscall natives read their object here
-    push rsi
+    lea r11, [rip + _pe2_argbytes]        # bits 31/30: x87 arguments (st0, st1), bit 29: SSE arguments
+    mov r11d, dword ptr [r11 + r10*4]
+    test r11d, 0xe0000000
+    jz 3f
+    bt r11d, 29
+    jnc 2f
+    movsd qword ptr [r15 + 0xfe8], xmm0
+    movsd qword ptr [r15 + 0xfe0], xmm1
+    jmp 3f
+2:  fstp qword ptr [r15 + 0xfe8]
+    bt r11d, 30
+    jnc 3f
+    fstp qword ptr [r15 + 0xfe0]
+3:  push rsi
     push rdi
     mov rsi, rsp
     and rsp, -16
@@ -105,6 +118,10 @@ _pe2_bridge:
     fld qword ptr [r15 + 0xff0]
 1:  lea r11, [rip + _pe2_argbytes]
     mov r11d, dword ptr [r11 + r10*4]
+    bt r11d, 29
+    jnc 4f
+    movsd xmm0, qword ptr [r15 + 0xff0]
+4:  and r11d, 0x1fffffff
     mov r10d, dword ptr [esp]
     lea esp, [esp + r11d + 4]
     jmp r10

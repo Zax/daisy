@@ -22,6 +22,12 @@ static uint32_t std_handle(int i) {
     if (!g_std[i]) { fobj *f = calloc(1, sizeof *f); f->fd = i; g_std[i] = h_new(H_FILE, f); }
     return g_std[i];
 }
+/* the handle behind a C runtime descriptor (_get_osfhandle) */
+uint32_t pe2_fd_handle(int fd) {
+    if (fd >= 0 && fd <= 2) return std_handle(fd);
+    if (fd < 0) return 0xffffffff;
+    fobj *f = calloc(1, sizeof *f); f->fd = fd; return h_new(H_FILE, f);
+}
 NATIVE(kernel32, GetStdHandle, 1) { int32_t n = a[0]; if (n < -12 || n > -10) return 0xffffffff; return std_handle(-10 - n); }
 NATIVE(kernel32, SetStdHandle, 2) { return 1; }
 NATIVE(kernel32, GetFileType, 1) {

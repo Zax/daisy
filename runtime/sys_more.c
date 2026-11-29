@@ -499,16 +499,7 @@ NATIVE(winspool, DocumentPropertiesW, 6) { set_last_error(1801); return 0xffffff
 NATIVE(wtsapi32, WTSRegisterSessionNotification, 2) { return 1; }   /* there are no session changes to report */
 NATIVE(wtsapi32, WTSUnRegisterSessionNotification, 1) { return 1; }
 
-/* ---------------- msvcrt (programs that do not ship their own C runtime) ---------------- */
-#define CT(n) CDECL(msvcrt, n) { return n((int)a[0]) != 0; }
-CT(isalnum) CT(isalpha) CT(iscntrl) CT(isgraph) CT(islower) CT(isprint) CT(ispunct) CT(isspace) CT(isupper) CT(isxdigit)
-CDECL(msvcrt, tolower) { return (uint32_t)tolower((int)a[0]); }
-CDECL(msvcrt, toupper) { return (uint32_t)toupper((int)a[0]); }
-CDECL(msvcrt, memchr) { return A32(memchr(P(a[0]), (int)a[1], a[2])); }
-CDECL(msvcrt, memcmp) { return (uint32_t)memcmp(P(a[0]), P(a[1]), a[2]); }
-CDECL(msvcrt, memcpy) { memcpy(P(a[0]), P(a[1]), a[2]); return a[0]; }
-CDECL(msvcrt, memmove) { memmove(P(a[0]), P(a[1]), a[2]); return a[0]; }
-CDECL(msvcrt, memset) { memset(P(a[0]), (int)a[1], a[2]); return a[0]; }
+/* the C runtime (msvcrt, msvcr70-120, ucrtbase, api-ms-win-crt-*) is runtime/crt32.c */
 
 /* ---------------- loaded late (delay-load imports) ---------------- */
 NATIVE(kernel32, IsWow64Process, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 0; return 1; }   /* reported as a 32-bit system, like PROCESSOR_ARCHITECTURE */
