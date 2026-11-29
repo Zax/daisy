@@ -222,6 +222,25 @@ static inline void f80_store(uint8_t *p, double v) {
     memcpy(p, &man, 8); memcpy(p + 8, &se, 2);
 }
 
+/* ---------------------------------------------------------------- misaligned locked instructions
+   x86 makes a locked access atomic at any address; an arm64 atomic that crosses a 16-byte boundary faults. The lifted
+   code does a misaligned locked operation plainly while holding this one lock (lift_a64.py insn). Weak: every file
+   that includes this defines it, and the linker keeps one. */
+__attribute__((weak)) volatile uintptr_t a64_ulock_v;   /* 0, or the holder's a64_ulock_me address */
+__attribute__((weak)) __thread char a64_ulock_me;
+static inline void a64_ulock(void) {
+    uintptr_t me = (uintptr_t)&a64_ulock_me;
+    while (__atomic_exchange_n(&a64_ulock_v, me, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&a64_ulock_v, __ATOMIC_RELAXED)) __builtin_arm_yield();
+}
+static inline void a64_uunlock(void) { __atomic_store_n(&a64_ulock_v, 0, __ATOMIC_RELEASE); }
+/* a memory fault inside the plain operation leaves the lock held by this thread: the fault path drops it, or the
+   next misaligned locked instruction anywhere would wait for ever */
+static inline void a64_ulock_drop_mine(void) {
+    uintptr_t me = (uintptr_t)&a64_ulock_me;
+    __atomic_compare_exchange_n(&a64_ulock_v, &me, 0, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
 /* ---------------------------------------------------------------- SSE */
 static inline float  sse_minf(float a, float b)   { return a < b ? a : b; }     /* x86: the second operand unless a < b */
 static inline float  sse_maxf(float a, float b)   { return a > b ? a : b; }

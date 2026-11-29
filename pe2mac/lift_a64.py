@@ -70,6 +70,7 @@ class Lifter:
         self.unimpl = defaultdict(list)
         self.top = None                  # the start of the block being written, when it loops to itself
         self.xloc = ()                   # the SSE registers the block being written keeps in locals
+        self.nolock = False              # writing the plain version of a locked instruction (see insn)
         self.W = bits // 8                               # stack slot and pointer size
         self.T = 'uint32_t' if bits == 32 else 'uint64_t'   # a register value
         self.A = self.T                                  # an address
@@ -107,6 +108,8 @@ class Lifter:
         # becomes a Windows access violation with the exact context (w64/a64glue.c on_fault). DAISY_A64_PRECISE=0
         # leaves it out (faults then stop the program, as before).
         self.precise = bits == 64 and os.environ.get('DAISY_A64_PRECISE', '1') != '0'
+        # DAISY_A64_UNALIGNED=0: no misaligned fallback for locked instructions (only for checking that it is needed)
+        self.unaligned = os.environ.get('DAISY_A64_UNALIGNED', '1') != '0'
         self.reg_index = {r: k for k, r in enumerate(self.gpr)}
         # register names used by the implicit-operand instructions
         a = self.gpr
@@ -263,6 +266,9 @@ class Lifter:
     def trap(self, rva, kind):
         return [self.SYNC, f'a64_trap(c, {self.gaddr(rva)}, {kind});']
 
+    def locked(self, i):
+        return i.prefix[0] == 0xf0 and not self.nolock
+
     # ---------- one instruction: (lines, ends the block) ----------
     def insn(self, rva, i):
         m = flow_mn(i.mnemonic)
@@ -319,6 +325,17 @@ class Lifter:
         out = h(i, ops)
         if out is None:
             raise Unlifted(m)
+        mo = next((op for op in ops if op.type == X.X86_OP_MEM), None)
+        if self.unaligned and mo is not None and mo.size in (2, 4, 8) and m in ATOMIC_RMW and (i.prefix[0] == 0xf0 or m in ('xchg', 'cmpxchg8b')):
+            # x86 makes a locked access to any address atomic; an arm64 atomic that crosses a 16-byte boundary faults.
+            # A misaligned address takes the same operation done plainly under one global lock instead.
+            self.nolock = True
+            try:
+                plain = h(i, ops)
+            finally:
+                self.nolock = False
+            out = [f'if (__builtin_expect(({self.A})({self.ea(mo)}) & {mo.size - 1}u, 0)) {{ a64_ulock();'] + plain + \
+                  ['a64_uunlock(); } else {'] + out + ['}']
         return out, False
 
     # ---------- integer ----------
@@ -348,6 +365,9 @@ class Lifter:
         if o[0].type == X.X86_OP_MEM or o[1].type == X.X86_OP_MEM:
             mo, ro = (o[0], o[1]) if o[0].type == X.X86_OP_MEM else (o[1], o[0])
             t = CT[mo.size]
+            if self.nolock:
+                return [f'{{ {self.A} ea = {self.ea(mo)}; {t} v = ({t})LD{8 * mo.size}(M, ea); ST{8 * mo.size}(M, ea, ({t}){self.rd(ro)});',
+                        self.wr(ro, 'v'), '}']
             return [f'{{ {self.A} ea = {self.ea(mo)}; {t} v = __atomic_exchange_n(({t} *)MEM(ea), ({t}){self.rd(ro)}, __ATOMIC_SEQ_CST);',
                     self.wr(ro, 'v'), '}']
         if o[0].type == X.X86_OP_REG and o[1].type == X.X86_OP_REG and o[0].reg == o[1].reg and o[0].size != 4:
@@ -358,7 +378,7 @@ class Lifter:
         s, T = o[0].size, self.T
         pre, a, w = self.rmw(o[0]) if store else ([], self.rd(o[0]), None)
         b = self.rd(o[1], s)
-        lock = i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM
+        lock = self.locked(i) and o[0].type == X.X86_OP_MEM
         out = ['{'] + pre + [f'{T} b = {b};']
         if carry:
             out.append(f'uint32_t ci = {CF};')
@@ -397,7 +417,7 @@ class Lifter:
         s, T = o[0].size, self.T
         pre, a, w = self.rmw(o[0])
         out = ['{'] + pre + [f'fcf = {CF};']
-        if i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+        if self.locked(i) and o[0].type == X.X86_OP_MEM:
             out.append(f'{T} r = ({T})__atomic_{"add" if d > 0 else "sub"}_fetch(({CT[s]} *)MEM(ea), 1, __ATOMIC_SEQ_CST);')
         else:
             out += [f'{T} r = {a} {"+" if d > 0 else "-"} 1u;', w('r')]
@@ -408,7 +428,7 @@ class Lifter:
 
     def i_neg(self, i, o):
         pre, a, w = self.rmw(o[0])
-        if i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+        if self.locked(i) and o[0].type == X.X86_OP_MEM:
             ct = CT[o[0].size]
             return ['{'] + pre + [f'{ct} old = __atomic_load_n(({ct} *)MEM(ea), __ATOMIC_SEQ_CST); '
                                   f'while (!__atomic_compare_exchange_n(({ct} *)MEM(ea), &old, ({ct})(0u - old), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); '
@@ -417,7 +437,7 @@ class Lifter:
 
     def i_not(self, i, o):
         pre, a, w = self.rmw(o[0])
-        if i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+        if self.locked(i) and o[0].type == X.X86_OP_MEM:
             ct = CT[o[0].size]
             return ['{'] + pre + [f'__atomic_fetch_xor(({ct} *)MEM(ea), ({ct})~0ull, __ATOMIC_SEQ_CST);', '}']
         return ['{'] + pre + [w(f'~{a}'), '}']
@@ -567,7 +587,7 @@ class Lifter:
         else:
             pre = [f'uint32_t k = (uint32_t){self.rd(o[1])} & {8 * s - 1}u;']
             a, w = self.rd(o[0]), (lambda v: self.wr(o[0], v))
-        if how and i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
+        if how and self.locked(i) and o[0].type == X.X86_OP_MEM:
             ct, fn = CT[s], {'s': 'or', 'r': 'and', 'c': 'xor'}[how]
             v = f'~({ct})({one} << k)' if how == 'r' else f'({ct})({one} << k)'
             return ['{'] + pre + [f'{T} a = __atomic_fetch_{fn}(({ct} *)MEM(ea), {v}, __ATOMIC_SEQ_CST); uint32_t bit = (uint32_t)(a >> k) & 1u;',
@@ -616,6 +636,9 @@ class Lifter:
 
     def i_xadd(self, i, o):
         s, T = o[0].size, self.T
+        if o[0].type == X.X86_OP_MEM and self.nolock:
+            return [f'{{ {self.A} ea = {self.ea(o[0])}; {T} b = {self.rd(o[1])}; {T} a = LD{8 * s}(M, ea); ST{8 * s}(M, ea, ({CT[s]})(a + b));',
+                    self.wr(o[1], 'a'), self.setf('F_ADD', s, 'a + b', 'a', 'b'), '}']
         if o[0].type == X.X86_OP_MEM:
             return [f'{{ {self.A} ea = {self.ea(o[0])}; {T} b = {self.rd(o[1])}; {T} a = __atomic_fetch_add(({CT[s]} *)MEM(ea), ({CT[s]})b, __ATOMIC_SEQ_CST);',
                     self.wr(o[1], 'a'), self.setf('F_ADD', s, 'a + b', 'a', 'b'), '}']
@@ -625,8 +648,10 @@ class Lifter:
         s, T = o[0].size, self.T
         acc = self.acc(s)
         if o[0].type == X.X86_OP_MEM:
-            return [f'{{ {self.A} ea = {self.ea(o[0])}; {CT[s]} exp = ({CT[s]}){self.rd(acc)};',
-                    f'__atomic_compare_exchange_n(({CT[s]} *)MEM(ea), &exp, ({CT[s]}){self.rd(o[1])}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
+            # exp ends as the value memory held, whether or not the exchange happened
+            xc = (f'{{ {CT[s]} cur = ({CT[s]})LD{8 * s}(M, ea); if (cur == exp) ST{8 * s}(M, ea, ({CT[s]}){self.rd(o[1])}); exp = cur; }}' if self.nolock else
+                  f'__atomic_compare_exchange_n(({CT[s]} *)MEM(ea), &exp, ({CT[s]}){self.rd(o[1])}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);')
+            return [f'{{ {self.A} ea = {self.ea(o[0])}; {CT[s]} exp = ({CT[s]}){self.rd(acc)};', xc,
                     f'{T} a = {self.rd(acc)};', self.setf('F_SUB', s, 'a - exp', 'a', 'exp'), self.wr(acc, 'exp'), '}']
         return [f'{{ {T} a = {self.rd(acc)}, d = {self.rd(o[0])};', self.setf('F_SUB', s, 'a - d', 'a', 'd'),
                 # the accumulator is written either way, and a failed exchange writes the destination back: each write
@@ -636,7 +661,8 @@ class Lifter:
     def i_cmpxchg8b(self, i, o):
         A, D, B, C = self.acc(4), self.acc(4, 'd'), Reg('ebx', 4), Reg('ecx', 4)
         return [f'{{ {self.A} ea = {self.ea(o[0])}; uint64_t exp = (uint64_t){self.rd(D)} << 32 | {self.rd(A)};',
-                f'int ok = __atomic_compare_exchange_n((uint64_t *)MEM(ea), &exp, (uint64_t){self.rd(C)} << 32 | {self.rd(B)}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
+                (f'uint64_t cur = LD64(M, ea); int ok = cur == exp; if (ok) ST64(M, ea, (uint64_t){self.rd(C)} << 32 | {self.rd(B)}); exp = cur;' if self.nolock else
+                 f'int ok = __atomic_compare_exchange_n((uint64_t *)MEM(ea), &exp, (uint64_t){self.rd(C)} << 32 | {self.rd(B)}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);'),
                 # edx:eax is written only when the exchange fails (a write would clear their upper halves on x86-64)
                 f'if (!ok) {{ {self.wr(A, "(uint32_t)exp")} {self.wr(D, "(uint32_t)(exp >> 32)")} }}',
                 f'uint32_t fl = ({EFL} & ~FL_ZF) | (ok ? FL_ZF : 0);', self.raw('fl'), '}']
@@ -1473,6 +1499,9 @@ class Disc64:
 STRING_OPS = {f'{p}{b}{s}' for p in ('', 'rep ', 'repe ', 'repne ') for b in ('movs', 'stos', 'lods', 'cmps', 'scas') for s in 'bwdq'}
 STRING_OPS = {s.replace(' ', '_') for s in STRING_OPS}
 FCMOV = {'fcmovb': 2, 'fcmove': 4, 'fcmovbe': 6, 'fcmovu': 10, 'fcmovnb': 3, 'fcmovne': 5, 'fcmovnbe': 7, 'fcmovnu': 11}
+# read-modify-write instructions whose locked form the lifter makes atomic (insn: the misaligned fallback)
+ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg', 'not', 'bts', 'btr', 'btc', 'xadd',
+              'xchg', 'cmpxchg', 'cmpxchg8b'}
 X87_ARITH = {'fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr'}
 SSE_PRED = {'eq': 0, 'lt': 1, 'le': 2, 'unord': 3, 'neq': 4, 'nlt': 5, 'nle': 6, 'ord': 7}
 

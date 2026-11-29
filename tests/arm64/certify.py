@@ -51,6 +51,12 @@ PTR = {8: 'byte', 16: 'word', 32: 'dword', 64: 'qword', 128: 'xmmword'}
 CCS = 'o no b ae e ne be a s ns p np l ge le g'.split()
 
 
+# misaligned locked forms whose x86 answer comes from the same instruction without the lock prefix (the same result on
+# one thread): Rosetta gets some of these wrong across a 16-byte boundary. Measured on Apple silicon: lock neg word
+# leaves a value of 0x8000 or more unchanged, and lock cmpxchg word compares the whole of eax, not ax
+PLAIN_X86 = set()
+
+
 def cases(mode):
     W = (8, 16, 32) + ((64,) if mode == 64 else ())
     b = 'rbx' if mode == 64 else 'ebx'
@@ -102,6 +108,16 @@ def cases(mode):
         add(f'lock xadd {m(w)}, {a}'); add(f'lock xchg {m(w)}, {a}')
         add(f'lock cmpxchg {m(w)}, {c}', KNOWN['cmpxchg'][0]); add(f'lock cmpxchg {m(w)}, {c}', KNOWN['cmpxchg'][0], 'meq')
         if w > 8:
+            # the same locked forms at an address that crosses a 16-byte boundary (rbx is 16-aligned): an arm64
+            # atomic there faults, so the lifter does them under a lock (DAISY_A64_UNALIGNED=0 turns that off)
+            u = {16: 15, 32: 14, 64: 12}[w]
+            n0 = len(out)
+            for op in 'add xor adc'.split():
+                add(f'lock {op} {m(w, u)}, {a}', AF if op == 'xor' else 0)
+            add(f'lock inc {m(w, u)}'); add(f'lock neg {m(w, u)}'); add(f'lock not {m(w, u)}'); add(f'lock bts {m(w, u)}, 3', OF | SF | AF | PF)
+            add(f'lock xadd {m(w, u)}, {a}'); add(f'xchg {m(w, u)}, {a}')
+            add(f'lock cmpxchg {m(w, u)}, {c}', KNOWN['cmpxchg'][0]); add(f'lock cmpxchg {m(w, u)}, {c}', KNOWN['cmpxchg'][0], f'meq@{u}')
+            PLAIN_X86.update(x[0] for x in out[n0:] if x[0].startswith('lock '))
             for op in 'bts btr btc'.split():
                 # (an immediate bit offset: a register one reaches past the memory the states set up, as plain bts does)
                 add(f'lock {op} {m(w)}, 9', OF | SF | AF | PF)
@@ -122,6 +138,7 @@ def cases(mode):
     add('cbw'); add('cwde'); add('cwd'); add('cdq')
     add(f'cmpxchg8b qword ptr [{b} + 8]'); add(f'cmpxchg8b qword ptr [{b} + 8]', 0, 'meq8')
     add(f'lock cmpxchg8b qword ptr [{b} + 8]'); add(f'lock cmpxchg8b qword ptr [{b} + 8]', 0, 'meq8')
+    add(f'lock cmpxchg8b qword ptr [{b} + 12]'); add(f'lock cmpxchg8b qword ptr [{b} + 12]', 0, 'meq8@12')   # across 16 bytes
     add(f'lea eax, [{b} + {"rcx" if mode == 64 else "ecx"}*4 + 8]'); add(f'lea ax, [{b} + 3]')
     if mode == 64:
         add('lea rax, [rbx + rcx*8 - 100]'); add('lea eax, [rbx + rcx*2 + 5]'); add('lea r9, [r10 + r11]')
@@ -328,12 +345,14 @@ def states(mode, adj, rnd, taddr=0):
             mem[136] |= 1   # the memory divisor's low byte is not 0
         if adj == 'popf':   # the value popfq loads: arithmetic flags and DF only (the trap and other system bits stay out)
             struct.pack_into('<Q', mem, 448, (rnd.getrandbits(12) & (ARITH | DF)) | 0x202)
-        if adj in ('meq', 'meq8', 'meq16') and s % 2:
+        kind, _, at = (adj or '').partition('@')   # "meq@14": the operand is at rbx + 14 instead of + 8
+        at = int(at) if at else 8
+        if kind in ('meq', 'meq8', 'meq16') and s % 2:
             # memory equal to the comparand, so the exchange happens
-            if adj == 'meq':
-                struct.pack_into('<Q', mem, 128 + 8, r[0])
-            elif adj == 'meq8':
-                struct.pack_into('<II', mem, 128 + 8, r[0] & 0xffffffff, r[2] & 0xffffffff)
+            if kind == 'meq':
+                struct.pack_into('<Q', mem, 128 + at, r[0])
+            elif kind == 'meq8':
+                struct.pack_into('<II', mem, 128 + at, r[0] & 0xffffffff, r[2] & 0xffffffff)
             else:
                 struct.pack_into('<QQ', mem, 128 + 16, r[0], r[2])
         if adj == 'equal' and s % 2:
@@ -479,7 +498,10 @@ def main():
         for k, t in enumerate(texts):
             i = next(d64.disasm(run_code[64 * k:64 * k + 64], 0, 1))
             _, undef, adj, approx, _ = info[t]
-            all_cases.append((mode, t, undef, approx, run_code[64 * k:64 * k + i.size], states(mode, adj, rnd), k, 0))
+            rb = run_code[64 * k:64 * k + i.size]
+            if t in PLAIN_X86:   # drop the lock prefix from the bytes the x86 half runs
+                j = rb.index(0xf0); assert j < 4, t; rb = rb[:j] + rb[j + 1:]
+            all_cases.append((mode, t, undef, approx, rb, states(mode, adj, rnd), k, 0))
             offs.append([0]); takens.append(0)
         for name, undef, adj, approx, (enc, T) in brs:
             k = len(offs); a = base + 64 * k
@@ -539,6 +561,9 @@ def main():
             d = compare(mode, x, a, undef, approx)
             if d:
                 # an x87 difference names the inputs it came from (the stack as the state set it up)
+                if d.startswith('memory at +'):   # a memory difference names the bytes there before, and rax/rcx
+                    o_ = int(d.split('+')[1].split()[0]); r_ = sts[s][0]
+                    d += f' (input {sts[s][4][o_ - 1:o_ + 2].hex()} from +{o_ - 1}, rax {r_[0]:#x}, rcx {r_[1]:#x})'
                 if 'ST(' in d or 'x87' in d:
                     top, fcw, _, tag, fst = sts[s][5]
                     d += f' (input top {top}, fcw {fcw:#x}, tags {list(tag)}, st {[float.hex(v) for v in fst]})'
@@ -562,6 +587,22 @@ def main():
     n = len(all_cases)
     print(f'{n} forms x {NST} states = {total} runs: {n - len(bad) - len(unlifted)} forms identical, {len(bad)} differ, {len(unlifted)} not lifted')
     print('control: a changed register, a branch the other way and a changed x87 register are each caught')
+    # the misaligned locked forms only test the fallback if a plain arm64 atomic at those offsets really faults
+    probe = os.path.join(work, 'ualign')
+    open(probe + '.c', 'w').write('''#include <stdint.h>
+#include <stdlib.h>
+int main(int argc, char **argv) { static _Alignas(64) uint8_t b[64]; int k = atoi(argv[1]); uint8_t *p = b + 128 % 16;
+    if (k == 2) __atomic_fetch_add((uint16_t *)(p + 15), 1, __ATOMIC_SEQ_CST);
+    if (k == 4) __atomic_fetch_add((uint32_t *)(p + 14), 1, __ATOMIC_SEQ_CST);
+    if (k == 8) __atomic_fetch_add((uint64_t *)(p + 12), 1, __ATOMIC_SEQ_CST);
+    if (k == 9) { uint64_t e = 0; __atomic_compare_exchange_n((uint64_t *)(p + 12), &e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }
+    return 0; }
+''')
+    r = subprocess.run(['clang', '-arch', 'arm64', '-O1', probe + '.c', '-o', probe], capture_output=True, text=True)
+    if r.returncode: raise SystemExit(f'ualign probe: {r.stderr[-600:]}')
+    died = [k for k in (2, 4, 8, 9) if subprocess.run([probe, str(k)], capture_output=True).returncode < 0]
+    assert died == [2, 4, 8, 9], f'a plain arm64 atomic across 16 bytes did not fault for {sorted({2, 4, 8, 9} - set(died))}'
+    print('control: a plain arm64 atomic at the misaligned offsets faults (2, 4, 8 bytes and a compare-exchange), so those forms ran the locked fallback')
     for k, (_, why) in KNOWN.items():
         print(f'not compared, {k}: {why}')
     return 1 if bad or unlifted else 0

@@ -320,6 +320,7 @@ void *a64_cbm(void *p, unsigned mask) {
 static __thread uint64_t t_av[2];
 static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
     uint64_t info[2] = {t_av[0], t_av[1]};
+    a64_ulock_drop_mine();
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, c->eip, c->r[4]);
     w64_raise(x, 0xc0000005, 0, 2, info);
 }
