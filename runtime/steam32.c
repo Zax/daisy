@@ -34,7 +34,13 @@ static void *st_u32(void) {
     if (!g_st_nopvt[0]) for (int i = 0; i < 256; i++) g_st_nopvt[i] = (void *)st_nop;
     return g_st_nopobj;
 }
-#define ST_VT32(slot) ((*(void ***)st_u32())[slot])
+/* a method Steam for Mac leaves empty in its table (its HTML surface has some) returns 0, said once */
+static void *st_slot32(int slot) {
+    void *f = (*(void ***)st_u32())[slot]; if (f) return f;
+    static uint8_t said[256]; if (slot < 256 && !said[slot]) { said[slot] = 1; fprintf(stderr, "steam: Steam for Mac has no method in slot %d of this interface (it returns 0)\n", slot); }
+    return (void *)st_nop;
+}
+#define ST_VT32(slot) (st_slot32(slot))
 
 /* strings from Steam live above 4 GB: the game gets a copy it can address, kept while the text is unchanged */
 static uint32_t st_lowstr(const char *s) {
