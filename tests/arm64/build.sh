@@ -2,7 +2,7 @@
 # Build the 32-bit Windows console tests (an x86 toolchain that targets Windows: clang + lld-link + llvm-dlltool).
 #   build.sh <outdir>   -> <outdir>/con32_sse.exe, con32_x87.exe, con64.exe
 set -e
-cd "$(dirname "$0")"; O=${1:-out}; mkdir -p "$O"
+cd "$(dirname "$0")"; O=${1:-out}; mkdir -p "$O" "$O/bench"
 W=${LLVM_WIN:-/opt/homebrew/opt/llvm/bin}
 printf 'LIBRARY msvcrt.dll\nEXPORTS\nprintf\nsprintf\nqsort\nmalloc\nfree\nstrlen\nstrcmp\nmemset\nmemcpy\n' > "$O/msvcrt.def"
 printf 'LIBRARY kernel32.dll\nEXPORTS\nExitProcess@4\nGetTickCount@0\n' > "$O/kernel32.def"
@@ -47,5 +47,13 @@ for w in 32 64; do
     "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:windows /entry:mainCRTStartup /out:"$O/win$w.exe" "$O/win$w.obj" "$O/$m" \
         "$O/user32_$w.lib" "$O/gdi32_$w.lib" "$O/d3d9_$w.lib" "$O/kernel32_$w.lib"
 done
+# timing builds of the same source (tests/arm64/speed.py): BENCH rounds of its kernels
+BN=${BENCH:-20000}
+"$W/clang" -target i686-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -DBENCH=$BN -c con32.c -o "$O/bench32.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /fixed:no /out:"$O/bench/bench32.exe" "$O/bench32.obj" "$O/msvcrt.lib" "$O/kernel32.lib"
+"$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -DBENCH=$BN -c con32.c -o "$O/bench64.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/bench/bench64.exe" "$O/bench64.obj" "$O/msvcrt64.lib" "$O/kernel64.lib"
+"$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -DBENCH=$BN -DBENCH_NOSORT -c con32.c -o "$O/bench64n.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/bench/bench64n.exe" "$O/bench64n.obj" "$O/msvcrt64.lib" "$O/kernel64.lib"
 cp "$O/win32.exe" "$O/wingui32.exe"   # diff.sh builds this copy with the full 32-bit window layer (DAISY_GUI32=1)
 ls -la "$O"/*.exe

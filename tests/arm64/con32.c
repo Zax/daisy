@@ -63,7 +63,31 @@ __attribute__((noinline)) static double newton_sqrt(double v) { double x = v; fo
 
 __attribute__((noinline)) static u64 mix64(u64 a, u64 b) { return (a << 13 | a >> 51) + b * 3 - (a >> 7); }
 
+#ifdef BENCH
+/* the same kernels, BENCH rounds, for timing (tests/arm64/speed.py): integer and floating point work, calls through a
+   pointer, and qsort calling back into the program; one checksum line */
+__attribute__((noinline)) static int bench(void) {
+    static unsigned char buf[4096]; i32 arr[64]; u32 c = 0; double s = 0; u64 m = 1; int f = 0;
+    for (int i = 0; i < 4096; i++) buf[i] = (unsigned char)(i * 7 + vin[0]);
+    for (int r = 0; r < BENCH; r++) {
+        c ^= crc32(buf, 4096);
+        s += newton_sqrt(vd[2] + r) + poly(r * 0.001) + fpoly((float)(r & 1023));
+        m = mix64(m, (u64)r);
+        for (int i = 0; i < 64; i++) arr[i] = (i32)((u32)(m >> (i & 31)) ^ (u32)i * 2654435761u);
+#ifndef BENCH_NOSORT   /* without it: no callback from a native into the program */
+        qsort(arr, 64, 4, cmp_int);
+#endif
+        f += fib(15) + arr[r & 63];
+    }
+    printf("bench %08x %.6f %016llx %d\n", c, s, m, f);
+    return 0;
+}
+#endif
+
 int main(void) {
+#ifdef BENCH
+    return bench();
+#endif
     i32 a = vin[0], b = vin[1], big = vin[2], mn = vin[3], mx = vin[4], m1 = vin[6];
     printf("arith %d %d %d %d %d %d\n", a + b, a - b, a * b, b / a, b % a, big * a);
     printf("unsigned %u %u %u %u\n", (u32)b / (u32)a, (u32)b % (u32)a, (u32)mn >> 3, (u32)m1 / 10u);
