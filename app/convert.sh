@@ -5,6 +5,9 @@
 # ~/Library/Application Support/DAISY/Games/<title>.
 # Python, capstone and 7-Zip ship inside the app; only Apple's compiler (Command Line Tools) comes from the system.
 # Output the app reads: "STAGE <text>", "PROGRESS <0-100>", and last "DONE <folder>" or "FAILED: <reason>".
+# DAISY_ARCH: the machine code of a converted 32-bit Windows program: x86_64 (the default, runs on Apple silicon through
+# Rosetta), arm64 (native Apple silicon code) or universal (both in one app). 64-bit programs are x86-64 for now.
+ARCH="${DAISY_ARCH:-x86_64}"
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
 # saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root
@@ -80,7 +83,7 @@ plugins_run() {   # converts and installs everything in PLUGS, then ends the run
         win32)
             echo "STAGE Rewriting $t"; echo "PROGRESS $((5 + 85 * (k - 1) / total))"
             "$PY" -I -B "$K/kit/tools/winplug.py" stage "$V" "$B/data" || { echo "SKIP $t: could not copy its files"; rm -rf "$B"; continue; }
-            if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o" "$(basename "$V")" --auto --plugin > "$B/build.log" 2>&1; then :; fi
+            if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$B/o" "$(basename "$V")" --auto --plugin --arch "$ARCH" > "$B/build.log" 2>&1; then :; fi
             HELPER="$B/o/$(printf '%s' "$t" | tr 'A-Z' 'a-z')"
             [ -x "$HELPER" ] || { echo "SKIP $t: could not be rewritten ($(grep -m1 -E 'error|FAILED|not supported' "$B/build.log"))"; rm -rf "$B"; continue; }
             ln -s ../data "$B/o/data"; DATA="$B/data";;
@@ -287,6 +290,7 @@ plug=""; np=$(find "$top" -mindepth 2 -maxdepth 4 -iname '*.dll' 2>/dev/null | h
 sc=""; if [ -d "$D/learn" ] && ls "$D/learn" 2>/dev/null | grep -q '\.req'; then rm -rf "$B/sc"; cp -R "$D/learn" "$B/sc" && sc="--sc $B/sc"; fi
 export DAISY_DXC="$K/kit/sc/bin/dxc" DAISY_DXLIB="$K/kit/sc/lib/libdxcompiler.dylib" DAISY_DXASM="$K/kit/sc/bin/dxasm" DAISY_DXBC2DXIL="$K/kit/sc/bin/dxbc2dxil" DAISY_CONV12="$K/kit/sc/bin/conv12"
 if [ "$bits" = 64 ]; then
+[ "$ARCH" != x86_64 ] && echo "NOTE: native arm64 output is for 32-bit programs so far; this 64-bit program is built for x86-64" >> "$B/build.log"
 MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$exe" "$n" --top "$top" ${known:+--args "$known"} $plug $sc 2>&1 \
   | /usr/bin/awk -v lf="$B/build.log" 'BEGIN { lo["rewrite"]=12; hi["rewrite"]=50; lo["data"]=50; hi["data"]=60; lo["compile"]=60; hi["compile"]=97
           name["data"]="Copying game files"; name["compile"]="Building the Mac app" }
@@ -304,7 +308,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     echo "PROGRESS 20"; echo "STAGE Rewriting $exe"
     # a program that reads its own code (learned when it ran) is rewritten keeping every code address original
     grep -qx "\*" "$D/learn/code-read.txt" 2>/dev/null && export DAISY_ORIGINAL_CODE_PTRS=1
-    MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto 2>&1 \
+    MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto --arch "$ARCH" 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'
     x=$(printf '%s' "${exe%.*}" | tr 'A-Z' 'a-z')

@@ -6,6 +6,10 @@ import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the fol
 import sys, os, subprocess, shutil, hashlib
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H + '/pe2mac'); import pe64
 folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
+# --arch: only x86_64 so far. A 64-bit program's code is kept byte for byte and runs in place, which needs an x86-64
+# CPU (Rosetta on Apple silicon); native arm64 needs the lifter (pe2mac/lift_a64.py) in 64-bit mode, see docs/ARM64.md
+if opt('--arch', os.environ.get('DAISY_ARCH64', 'x86_64')) != 'x86_64':
+    raise SystemExit('daisy64: --arch ' + opt('--arch', os.environ.get('DAISY_ARCH64', '')) + ': 64-bit programs can only be built for x86_64 so far (docs/ARM64.md)')
 skip = set(filter(None, opt('--skip').lower().split(','))); B = f'{H}/build/app_{name}'; shutil.rmtree(B, ignore_errors=True); os.makedirs(B + '/src')
 DATA = os.environ.get('DAISY_DATA') or os.path.join(os.path.dirname(H), 'pe2mac-data')
 SYS = os.environ.get('DAISY_SYS') or os.path.join(DATA, 'z64/sys'); NATIVE = ('api-ms-', 'ext-ms-', 'ucrtbase', 'msvcrt.', 'dbghelp', 'd3dcompiler', 'xinput', 'libgcc_s_seh-1.dll_')
