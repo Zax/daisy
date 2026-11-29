@@ -82,6 +82,12 @@ def auto_modules(gamedir, exe):
                 seen.add(d); opt.append(d); q.append(d)
     for d in packed:     # loaded by a path the program makes while running: named nowhere in its bytes
         if d in idx and d not in seen and d.endswith(('.dll', '.mfx')) and is32(idx[d]): seen.add(d); opt.append(d)
+    # a library beside one the program uses is converted too: engines build plug-in names while running
+    # ("stdshader_" + the Direct3D level), so Alien Swarm never found stdshader_dx9.dll and drew nothing
+    dirs = {os.path.dirname(idx[k]) for k in seen if k in idx}
+    for d in sorted(idx):
+        if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and os.path.dirname(idx[d]) in dirs and is32(idx[d]):
+            seen.add(d); opt.append(d)
     return need, opt
 
 def os_imports(paths):
