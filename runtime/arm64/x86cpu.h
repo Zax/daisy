@@ -17,19 +17,30 @@
 typedef union { uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; uint64_t q[2]; float f[4]; double g[2];
                 int8_t sb[16]; int16_t sw[8]; int32_t sd[4]; int64_t sq[2]; } xmm_t;
 
+#ifdef GUEST64
+/* a 64-bit program: its addresses are host addresses (no window), 16 registers of 64 bits */
+typedef uint64_t greg_t;
+#define NGREG 16
+#define NXMM 16
+#else
+typedef uint32_t greg_t;
+#define NGREG 8
+#define NXMM 8
+#endif
 typedef struct cpu {
-    uint32_t r[8];                 /* eax ecx edx ebx esp ebp esi edi */
-    uint32_t eip;                  /* the guest target an indirect transfer hands to a64_go */
-    uint32_t fop, fres, fa, fb, fcf;   /* lazy flags */
+    greg_t r[NGREG];               /* eax ecx edx ebx esp ebp esi edi (r8-r15 for a 64-bit program) */
+    greg_t eip;                    /* the guest target an indirect transfer hands to a64_go */
+    greg_t fres, fa, fb;           /* lazy flags: result and operands */
+    uint32_t fop, fcf;             /* lazy flags: operation, carry in */
     uint32_t df;                   /* direction flag: 0 or 1 */
-    uint32_t fsbase;               /* guest address of the TEB */
+    greg_t fsbase;                 /* TEB address (fs: on 32-bit, gs: on 64-bit) */
     uint32_t depth;                /* nested native -> guest calls running on this thread */
     double st[8];                  /* x87 registers, physical order; st(i) is st[(top + i) & 7] */
     uint32_t top;
     uint16_t fcw, fsw;             /* fsw keeps C0-C3 only; top is kept in `top` */
     uint8_t ftag[8];               /* 1 = empty */
     uint32_t mxcsr;
-    xmm_t x[8];
+    xmm_t x[NXMM];
     uint64_t mm[8];                /* MMX registers (kept apart from x87, which no program in practice mixes) */
 } cpu_t;
 
@@ -37,32 +48,41 @@ enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
 
 extern uint8_t *pe2_mem;
 void a64_go(cpu_t *c);                                   /* dispatch to c->eip */
-void a64_unimpl(cpu_t *c, uint32_t addr, const char *what) __attribute__((noreturn));
-void a64_trap(cpu_t *c, uint32_t addr, int kind) __attribute__((noreturn));
+void a64_unimpl(cpu_t *c, greg_t addr, const char *what) __attribute__((noreturn));
+void a64_trap(cpu_t *c, greg_t addr, int kind) __attribute__((noreturn));
+#ifdef GUEST64
+/* the block map of a lifted 64-bit module: guest addresses are full 64-bit (the image's own base) */
+typedef struct { uint64_t orig; void (*fn)(cpu_t *); } a64_entry64;
+typedef struct { uint64_t base; uint32_t count; const a64_entry64 *map; } a64_mod64;
+#endif
 void a64_cpuid(cpu_t *c);
 uint64_t a64_rdtsc(void);
 void a64_fx(cpu_t *c, int op);                           /* rare x87 operations, out of line */
 
 /* ---------------------------------------------------------------- memory */
+#ifdef GUEST64
+#define MEM(a) ((uint8_t *)(uintptr_t)(a))
+#else
 #define MEM(a) (M + (uint32_t)(a))
-static inline uint8_t  LD8(uint8_t *M, uint32_t a)  { return *MEM(a); }
-static inline uint16_t LD16(uint8_t *M, uint32_t a) { uint16_t v; memcpy(&v, MEM(a), 2); return v; }
-static inline uint32_t LD32(uint8_t *M, uint32_t a) { uint32_t v; memcpy(&v, MEM(a), 4); return v; }
-static inline uint64_t LD64(uint8_t *M, uint32_t a) { uint64_t v; memcpy(&v, MEM(a), 8); return v; }
-static inline void ST8(uint8_t *M, uint32_t a, uint8_t v)   { *MEM(a) = v; }
-static inline void ST16(uint8_t *M, uint32_t a, uint16_t v) { memcpy(MEM(a), &v, 2); }
-static inline void ST32(uint8_t *M, uint32_t a, uint32_t v) { memcpy(MEM(a), &v, 4); }
-static inline void ST64(uint8_t *M, uint32_t a, uint64_t v) { memcpy(MEM(a), &v, 8); }
-static inline float  LDF(uint8_t *M, uint32_t a) { float v; memcpy(&v, MEM(a), 4); return v; }
-static inline double LDD(uint8_t *M, uint32_t a) { double v; memcpy(&v, MEM(a), 8); return v; }
-static inline void STF(uint8_t *M, uint32_t a, float v)  { memcpy(MEM(a), &v, 4); }
-static inline void STD_(uint8_t *M, uint32_t a, double v) { memcpy(MEM(a), &v, 8); }
-static inline void LDX(uint8_t *M, uint32_t a, xmm_t *x) { memcpy(x, MEM(a), 16); }
-static inline void STX(uint8_t *M, uint32_t a, const xmm_t *x) { memcpy(MEM(a), x, 16); }
+#endif
+static inline uint8_t  LD8(uint8_t *M, greg_t a)  { return *MEM(a); }
+static inline uint16_t LD16(uint8_t *M, greg_t a) { uint16_t v; memcpy(&v, MEM(a), 2); return v; }
+static inline uint32_t LD32(uint8_t *M, greg_t a) { uint32_t v; memcpy(&v, MEM(a), 4); return v; }
+static inline uint64_t LD64(uint8_t *M, greg_t a) { uint64_t v; memcpy(&v, MEM(a), 8); return v; }
+static inline void ST8(uint8_t *M, greg_t a, uint8_t v)   { *MEM(a) = v; }
+static inline void ST16(uint8_t *M, greg_t a, uint16_t v) { memcpy(MEM(a), &v, 2); }
+static inline void ST32(uint8_t *M, greg_t a, uint32_t v) { memcpy(MEM(a), &v, 4); }
+static inline void ST64(uint8_t *M, greg_t a, uint64_t v) { memcpy(MEM(a), &v, 8); }
+static inline float  LDF(uint8_t *M, greg_t a) { float v; memcpy(&v, MEM(a), 4); return v; }
+static inline double LDD(uint8_t *M, greg_t a) { double v; memcpy(&v, MEM(a), 8); return v; }
+static inline void STF(uint8_t *M, greg_t a, float v)  { memcpy(MEM(a), &v, 4); }
+static inline void STD_(uint8_t *M, greg_t a, double v) { memcpy(MEM(a), &v, 8); }
+static inline void LDX(uint8_t *M, greg_t a, xmm_t *x) { memcpy(x, MEM(a), 16); }
+static inline void STX(uint8_t *M, greg_t a, const xmm_t *x) { memcpy(MEM(a), x, 16); }
 
 /* ---------------------------------------------------------------- lazy flags */
 enum { F_ADD, F_SUB, F_LOGIC, F_INC, F_DEC, F_SHL, F_SHR, F_SAR, F_ADC, F_SBB, F_MUL, F_RAW };
-#define FOP(kind, sz) ((kind) << 2 | (sz))      /* sz: 0 = 8 bits, 1 = 16, 2 = 32 */
+#define FOP(kind, sz) ((kind) << 2 | (sz))      /* sz: 0 = 8 bits, 1 = 16, 2 = 32, 3 = 64 */
 #define FL_CF 0x001u
 #define FL_PF 0x004u
 #define FL_AF 0x010u
@@ -71,11 +91,13 @@ enum { F_ADD, F_SUB, F_LOGIC, F_INC, F_DEC, F_SHL, F_SHR, F_SAR, F_ADC, F_SBB, F
 #define FL_OF 0x800u
 #define FL_ARITH (FL_CF | FL_PF | FL_AF | FL_ZF | FL_SF | FL_OF)
 
-static inline uint32_t f_mask(uint32_t sz) { return sz == 0 ? 0xffu : sz == 1 ? 0xffffu : 0xffffffffu; }
-static inline uint32_t f_msb(uint32_t sz)  { return sz == 0 ? 0x80u : sz == 1 ? 0x8000u : 0x80000000u; }
+typedef uint64_t fv_t;                          /* flag operands are kept at 64 bits; each op masks to its width */
+static inline fv_t f_mask(uint32_t sz) { return sz == 0 ? 0xffu : sz == 1 ? 0xffffu : sz == 2 ? 0xffffffffu : ~0ull; }
+static inline fv_t f_msb(uint32_t sz)  { return sz == 0 ? 0x80u : sz == 1 ? 0x8000u : sz == 2 ? 0x80000000u : 1ull << 63; }
+static inline int64_t f_sext(fv_t v, uint32_t sz) { return sz == 0 ? (int8_t)v : sz == 1 ? (int16_t)v : sz == 2 ? (int32_t)v : (int64_t)v; }
 
-static inline uint32_t f_cf(uint32_t op, uint32_t res, uint32_t a, uint32_t b, uint32_t cf) {
-    uint32_t sz = op & 3, m = f_mask(sz), bits = 8u << sz;
+static inline uint32_t f_cf(uint32_t op, fv_t res, fv_t a, fv_t b, uint32_t cf) {
+    uint32_t sz = op & 3, bits = 8u << sz; fv_t m = f_mask(sz);
     res &= m; a &= m; b &= m;
     switch (op >> 2) {
     case F_ADD: return res < a;
@@ -84,15 +106,15 @@ static inline uint32_t f_cf(uint32_t op, uint32_t res, uint32_t a, uint32_t b, u
     case F_SBB: return cf ? a <= b : a < b;
     case F_LOGIC: return 0;
     case F_INC: case F_DEC: return cf;
-    case F_SHL: return b <= bits ? (uint32_t)(((uint64_t)a >> (bits - b)) & 1) : 0;
-    case F_SHR: return (a >> (b - 1)) & 1;
-    case F_SAR: { int32_t s = sz == 0 ? (int8_t)a : sz == 1 ? (int16_t)a : (int32_t)a; return (uint32_t)(s >> (b - 1 > 31 ? 31 : b - 1)) & 1; }
-    case F_MUL: return b;
-    default: return res & FL_CF;                /* F_RAW: res is the flag word */
+    case F_SHL: return b && b < bits ? (uint32_t)((a >> (bits - b)) & 1) : b == bits ? (uint32_t)(a & 1) : 0;
+    case F_SHR: return (uint32_t)((a >> (b - 1)) & 1);
+    case F_SAR: return (uint32_t)((f_sext(a, sz) >> (b - 1 > 63 ? 63 : b - 1)) & 1);
+    case F_MUL: return (uint32_t)b;
+    default: return (uint32_t)(res & FL_CF);    /* F_RAW: res is the flag word */
     }
 }
-static inline uint32_t f_of(uint32_t op, uint32_t res, uint32_t a, uint32_t b, uint32_t cf) {
-    uint32_t sz = op & 3, m = f_mask(sz), h = f_msb(sz);
+static inline uint32_t f_of(uint32_t op, fv_t res, fv_t a, fv_t b, uint32_t cf) {
+    uint32_t sz = op & 3; fv_t m = f_mask(sz), h = f_msb(sz);
     res &= m; a &= m; b &= m;
     switch (op >> 2) {
     case F_ADD: case F_ADC: return ((a ^ res) & (b ^ res) & h) != 0;
@@ -103,14 +125,14 @@ static inline uint32_t f_of(uint32_t op, uint32_t res, uint32_t a, uint32_t b, u
     case F_SHL: return ((res & h) != 0) ^ f_cf(op, res, a, b, cf);
     case F_SHR: return (a & h) != 0;
     case F_SAR: return 0;
-    case F_MUL: return b;
+    case F_MUL: return (uint32_t)b;
     default: return (res & FL_OF) != 0;
     }
 }
-static inline uint32_t f_zf(uint32_t op, uint32_t res) { return (op >> 2) == F_RAW ? (res & FL_ZF) != 0 : (res & f_mask(op & 3)) == 0; }
-static inline uint32_t f_sf(uint32_t op, uint32_t res) { return (op >> 2) == F_RAW ? (res & FL_SF) != 0 : (res & f_msb(op & 3)) != 0; }
-static inline uint32_t f_pf(uint32_t op, uint32_t res) { return (op >> 2) == F_RAW ? (res & FL_PF) != 0 : !__builtin_parity(res & 0xff); }
-static inline uint32_t f_af(uint32_t op, uint32_t res, uint32_t a, uint32_t b) {
+static inline uint32_t f_zf(uint32_t op, fv_t res) { return (op >> 2) == F_RAW ? (res & FL_ZF) != 0 : (res & f_mask(op & 3)) == 0; }
+static inline uint32_t f_sf(uint32_t op, fv_t res) { return (op >> 2) == F_RAW ? (res & FL_SF) != 0 : (res & f_msb(op & 3)) != 0; }
+static inline uint32_t f_pf(uint32_t op, fv_t res) { return (op >> 2) == F_RAW ? (res & FL_PF) != 0 : !__builtin_parity((uint32_t)(res & 0xff)); }
+static inline uint32_t f_af(uint32_t op, fv_t res, fv_t a, fv_t b) {
     switch (op >> 2) {
     case F_ADD: case F_ADC: case F_SUB: case F_SBB: return ((a ^ b ^ res) & 0x10) != 0;
     case F_INC: return (res & 0xf) == 0;
@@ -119,16 +141,16 @@ static inline uint32_t f_af(uint32_t op, uint32_t res, uint32_t a, uint32_t b) {
     default: return 0;
     }
 }
-static inline uint32_t f_all(uint32_t op, uint32_t res, uint32_t a, uint32_t b, uint32_t cf) {
+static inline uint32_t f_all(uint32_t op, fv_t res, fv_t a, fv_t b, uint32_t cf) {
     return f_cf(op, res, a, b, cf) | f_pf(op, res) << 2 | f_af(op, res, a, b) << 4 | f_zf(op, res) << 6 |
            f_sf(op, res) << 7 | f_of(op, res, a, b, cf) << 11;
 }
 /* conditions in x86 encoding order: o no b ae e ne be a s ns p np l ge le g */
-static inline int f_cond(int cc, uint32_t op, uint32_t res, uint32_t a, uint32_t b, uint32_t cf) {
-    uint32_t sz = op & 3, m = f_mask(sz);
+static inline int f_cond(int cc, uint32_t op, fv_t res, fv_t a, fv_t b, uint32_t cf) {
+    uint32_t sz = op & 3; fv_t m = f_mask(sz);
     if ((op >> 2) == F_SUB) {                   /* cmp/sub: plain comparisons of the operands */
-        uint32_t ua = a & m, ub = b & m;
-        int32_t sa = sz == 0 ? (int8_t)a : sz == 1 ? (int16_t)a : (int32_t)a, sb = sz == 0 ? (int8_t)b : sz == 1 ? (int16_t)b : (int32_t)b;
+        fv_t ua = a & m, ub = b & m;
+        int64_t sa = f_sext(a, sz), sb = f_sext(b, sz);
         switch (cc) {
         case 2: return ua < ub;  case 3: return ua >= ub; case 4: return ua == ub; case 5: return ua != ub;
         case 6: return ua <= ub; case 7: return ua > ub;
@@ -136,7 +158,7 @@ static inline int f_cond(int cc, uint32_t op, uint32_t res, uint32_t a, uint32_t
         }
     }
     if ((op >> 2) == F_LOGIC) {
-        int32_t s = sz == 0 ? (int8_t)res : sz == 1 ? (int16_t)res : (int32_t)res; uint32_t u = res & m;
+        int64_t s = f_sext(res, sz); fv_t u = res & m;
         switch (cc) {
         case 0: return 0; case 1: return 1; case 2: return 0; case 3: return 1;
         case 4: return u == 0; case 5: return u != 0; case 6: return u == 0; case 7: return u != 0;
@@ -208,6 +230,10 @@ static inline double sse_max(double a, double b)  { return a > b ? a : b; }
 static inline int32_t cvt_i32(double v, int trunc_, uint32_t mxcsr) {          /* out of range = 0x80000000, as x86 */
     if (!trunc_) { switch ((mxcsr >> 13) & 3) { case 0: v = nearbyint(v); break; case 1: v = floor(v); break; case 2: v = ceil(v); break; default: v = trunc(v); } }
     return v > -2147483649.0 && v < 2147483648.0 ? (int32_t)v : INT32_MIN;
+}
+static inline int64_t cvt_i64(double v, int trunc_, uint32_t mxcsr) {
+    if (!trunc_) { switch ((mxcsr >> 13) & 3) { case 0: v = nearbyint(v); break; case 1: v = floor(v); break; case 2: v = ceil(v); break; default: v = trunc(v); } }
+    return v >= -9223372036854775808.0 && v < 9223372036854775808.0 ? (int64_t)v : INT64_MIN;
 }
 static inline int sse_cmp(int pred, double a, double b) {
     switch (pred & 7) {

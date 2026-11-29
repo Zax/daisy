@@ -2,12 +2,13 @@
    through the x86-64 path and through the arm64 path must print the same text, and a native build of this file is the
    third, independent answer. Built twice: with SSE2 floating point and with x87 only (-mno-sse). */
 #ifdef _WIN32
+typedef __SIZE_TYPE__ size_t;   /* the same source builds the 32-bit and the 64-bit test */
 int printf(const char *, ...);
 int sprintf(char *, const char *, ...);
-void qsort(void *, unsigned, unsigned, int (*)(const void *, const void *));
-void *malloc(unsigned);
+void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
+void *malloc(size_t);
 void free(void *);
-unsigned strlen(const char *);
+size_t strlen(const char *);
 int strcmp(const char *, const char *);
 __declspec(dllimport) void __stdcall ExitProcess(unsigned);
 __declspec(dllimport) unsigned __stdcall GetTickCount(void);
@@ -99,7 +100,7 @@ int main(void) {
     printf("\n");
     char *heap = (char *)malloc(64);
     sprintf(heap, "%s-%d-%x", "daisy", 42, 0xbeef);
-    printf("string %s %u %d\n", heap, strlen(heap), strcmp(heap, "daisy-42-beef"));
+    printf("string %s %u %d\n", heap, (unsigned)strlen(heap), strcmp(heap, "daisy-42-beef"));
     free(heap);
     double d = vd[0], e = vd[1];
     printf("double %.6f %.6f %.6f %.6f\n", d + e, d * e, d / e, poly(d));

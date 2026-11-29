@@ -230,11 +230,11 @@ static void dump(cpu_t *c) {
     if (c->r[ESP] >= 0x10000) fprintf(stderr, "pe2: stack %08x %08x %08x %08x %08x %08x\n", LD32(M, c->r[ESP]), LD32(M, c->r[ESP] + 4),
                                       LD32(M, c->r[ESP] + 8), LD32(M, c->r[ESP] + 12), LD32(M, c->r[ESP] + 16), LD32(M, c->r[ESP] + 20));
 }
-void a64_unimpl(cpu_t *c, uint32_t addr, const char *what) {
+void a64_unimpl(cpu_t *c, greg_t addr, const char *what) {
     fprintf(stderr, "pe2: the program reached an instruction DAISY cannot run on arm64 yet: %#x %s\n", addr, what);
     dump(c); fflush(stderr); _exit(74);
 }
-void a64_trap(cpu_t *c, uint32_t addr, int kind) {
+void a64_trap(cpu_t *c, greg_t addr, int kind) {
     static const char *why[] = {"a breakpoint or halt", "a branch into bytes that are not code", "a far transfer", "an integer divide error"};
     fprintf(stderr, "pe2: %s at %#x\n", why[kind & 3], addr);
     dump(c); fflush(stderr); _exit(72);

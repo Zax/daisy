@@ -124,9 +124,8 @@ must be caught.
 
 ## 6. Next
 
-1. **64-bit programs.** The lifter generalizes: 16 registers, 64-bit operations, RIP-relative operands, gs: for the
-   TEB. Memory is easier than 32-bit (a 64-bit program's pointers are host pointers, no window). The hard part is the
-   bridge: 64-bit natives are typed `ms_abi` C functions called directly by the program, and arm64 has no `ms_abi`, so
+1. **64-bit programs in the DAISY runtime.** The lifter's 64-bit mode exists (see Status); memory is easier than
+   32-bit (a 64-bit program's pointers are host pointers, no window). What remains is the bridge: 64-bit natives are typed `ms_abi` C functions called directly by the program, and arm64 has no `ms_abi`, so
    each native needs a thunk that reads rcx/rdx/r8/r9/xmm0-3 and the stack by position and calls the C function with
    the arm64 convention. The `W64(dll, name, ret, args...)` declarations carry every prototype; a generator can parse
    them and emit the thunks at build time.
@@ -145,5 +144,22 @@ must be caught.
 
 ## Status
 
-See the report at the end of the branch's last commit message and the test commands above. What is claimed here was
-run; what is listed under Next was not.
+Run on an Apple silicon Mac (macOS 26.5), `tests/arm64/diff.sh <32-bit exes> <work> <dir with con64.exe>`:
+
+```
+ok   con32_sse: 29 lines, the same on x86-64 and arm64
+ok   con32_x87: 29 lines, the same on x86-64 and arm64
+ok   con64: 29 lines, the 64-bit lift on arm64 prints what the native build does
+ok   control: a changed line is caught
+PASS 3 programs
+```
+
+- **32-bit programs**: lifted and linked with the full DAISY runtime by `tools/build.py --arch arm64` into a native
+  arm64 Mach-O; output identical to the x86-64 path (run under Rosetta) and to a native build of the source.
+- **64-bit programs**: the lifter has a 64-bit mode (16 registers, 64-bit operations and flags, RIP-relative and gs:
+  operands, 128-bit multiply and divide, `.pdata`-driven discovery). Proven with `tests/arm64/run64.c`, a small loader
+  that maps the image at its base and supplies the test's C runtime functions in the x64 convention. DAISY's own 64-bit
+  runtime is not yet built for arm64: its natives are `ms_abi` C functions called directly by the program, which needs
+  the generated per-native thunks described in 6.1, plus `k32.c`, `seh.c` and `pro.c`'s x86 thread-state and `rdtsc`
+  code. `tools/daisy64.py` refuses `--arch arm64` until then.
+- **Not yet run**: windowed or graphics programs, real games, and lift coverage on large real 64-bit programs.

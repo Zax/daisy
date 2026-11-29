@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the 32-bit Windows console tests (an x86 toolchain that targets Windows: clang + lld-link + llvm-dlltool).
-#   build.sh <outdir>   -> <outdir>/con32_sse.exe, con32_x87.exe
+#   build.sh <outdir>   -> <outdir>/con32_sse.exe, con32_x87.exe, con64.exe
 set -e
 cd "$(dirname "$0")"; O=${1:-out}; mkdir -p "$O"
 W=${LLVM_WIN:-/opt/homebrew/opt/llvm/bin}
@@ -13,4 +13,10 @@ for v in sse x87; do
   "$W/clang" -target i686-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin $f -c con32.c -o "$O/con32_$v.obj"
   "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /fixed:no /out:"$O/con32_$v.exe" "$O/con32_$v.obj" "$O/msvcrt.lib" "$O/kernel32.lib"
 done
+# the same program as a 64-bit Windows program (the arm64 lifter's 64-bit mode)
+printf 'LIBRARY kernel32.dll\nEXPORTS\nExitProcess\nGetTickCount\n' > "$O/kernel64.def"
+"$W/llvm-dlltool" -m i386:x86-64 -d "$O/msvcrt.def" -l "$O/msvcrt64.lib"
+"$W/llvm-dlltool" -m i386:x86-64 -d "$O/kernel64.def" -l "$O/kernel64.lib"
+"$W/clang" -target x86_64-pc-windows-msvc -O2 -fno-stack-protector -fno-builtin -c con32.c -o "$O/con64.obj"
+"${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:console /entry:mainCRTStartup /out:"$O/con64.exe" "$O/con64.obj" "$O/msvcrt64.lib" "$O/kernel64.lib"
 ls -la "$O"/*.exe

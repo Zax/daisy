@@ -1,7 +1,9 @@
-"""Lift a 32-bit x86 PE module to C for arm64, ahead of time. The C is compiled with clang for arm64-apple-macos.
+"""Lift a 32-bit or 64-bit x86 PE module to C for arm64, ahead of time. The C is compiled with clang for
+arm64-apple-macos.
 
-Discovery is the x86-64 rewriter's (rewrite.py): the same recursive descent, relocation candidates and prologue scan,
-so both paths see exactly the same code. Emission differs:
+Discovery of a 32-bit module is the x86-64 rewriter's (rewrite.py): the same recursive descent, relocation candidates
+and prologue scan, so both paths see exactly the same code. A 64-bit module is found from its function table (.pdata),
+its entry point and exports, and recursive descent from each. Emission:
 
   * Every basic block becomes one C function `void blk(cpu_t *c)`. Blocks end in a guaranteed tail call to the next
     block (direct branches) or to a64_go (indirect branches, returns), so guest control flow never grows the host
@@ -12,39 +14,32 @@ so both paths see exactly the same code. Emission differs:
     in arm64 registers and drops what a block never changes.
   * Flags are lazy (runtime/arm64/x86cpu.h): an instruction records (op, result, a, b) and a reader asks for one
     condition. op is a constant at the reader in nearly every block, and the compiler folds the read to one compare.
-  * Guest memory is pe2_mem + the 32-bit address (a 4 GB window), so wraparound at 4 GB is the same as on x86.
+  * 32-bit guest memory is pe2_mem + the 32-bit address (a 4 GB window), so wraparound at 4 GB is the same as on x86.
+    A 64-bit program's addresses are host addresses.
 
 What cannot be lifted is not guessed at: an instruction this file does not know becomes a call to a64_unimpl, which
 stops the program and names it, and the lift reports every such mnemonic with its count.
 """
 import os
+import struct
 import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from pe2mac.rewrite import PE, Rewriter, flow_mn, JCC, LOOPS, UNSUPPORTED  # noqa: E402
+from pe2mac.rewrite import PE, Rewriter, Slim, flow_mn, JCC, LOOPS, UNSUPPORTED  # noqa: E402
+import capstone  # noqa: E402
 from capstone import x86_const as X  # noqa: E402
 
-R32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']
-R16 = {'ax': 'eax', 'cx': 'ecx', 'dx': 'edx', 'bx': 'ebx', 'sp': 'esp', 'bp': 'ebp', 'si': 'esi', 'di': 'edi'}
-R8L = {'al': 'eax', 'cl': 'ecx', 'dl': 'edx', 'bl': 'ebx'}
-R8H = {'ah': 'eax', 'ch': 'ecx', 'dh': 'edx', 'bh': 'ebx'}
 CC = {'o': 0, 'no': 1, 'b': 2, 'ae': 3, 'e': 4, 'ne': 5, 'be': 6, 'a': 7, 's': 8, 'ns': 9, 'p': 10, 'np': 11,
       'l': 12, 'ge': 13, 'le': 14, 'g': 15}
-SZ = {1: 0, 2: 1, 4: 2}
-MASK = {1: '0xffu', 2: '0xffffu', 4: '0xffffffffu'}
+SZ = {1: 0, 2: 1, 4: 2, 8: 3}
+MASK = {1: '0xffu', 2: '0xffffu', 4: '0xffffffffu', 8: '~0ull'}
 CT = {1: 'uint8_t', 2: 'uint16_t', 4: 'uint32_t', 8: 'uint64_t'}
 ST = {1: 'int8_t', 2: 'int16_t', 4: 'int32_t', 8: 'int64_t'}
-LOAD = ('uint32_t eax = c->r[0], ecx = c->r[1], edx = c->r[2], ebx = c->r[3], esp = c->r[4], ebp = c->r[5], '
-        'esi = c->r[6], edi = c->r[7]; uint32_t fop = c->fop, fres = c->fres, fa = c->fa, fb = c->fb, fcf = c->fcf; '
-        'uint8_t *const M = pe2_mem; (void)M;')
-SYNC = ('c->r[0] = eax; c->r[1] = ecx; c->r[2] = edx; c->r[3] = ebx; c->r[4] = esp; c->r[5] = ebp; c->r[6] = esi; '
-        'c->r[7] = edi; c->fop = fop; c->fres = fres; c->fa = fa; c->fb = fb; c->fcf = fcf;')
-RELOAD = ('eax = c->r[0]; ecx = c->r[1]; edx = c->r[2]; ebx = c->r[3]; esp = c->r[4]; ebp = c->r[5]; esi = c->r[6]; '
-          'edi = c->r[7]; fop = c->fop; fres = c->fres; fa = c->fa; fb = c->fb; fcf = c->fcf;')
 COND = 'f_cond({cc}, fop, fres, fa, fb, fcf)'
 EFL = 'f_all(fop, fres, fa, fb, fcf)'
 CF = 'f_cf(fop, fres, fa, fb, fcf)'
+SEGS = ('cs', 'ds', 'es', 'ss', 'fs', 'gs')
 
 
 class Unlifted(Exception):
@@ -55,11 +50,65 @@ def hx(v):
     return f'{v & 0xffffffff:#x}u'
 
 
+def hx64(v):
+    v &= 0xffffffffffffffff
+    return f'{v:#x}u' if v <= 0xffffffff else f'{v:#x}ull'
+
+
+class Reg:
+    """a register operand made by hand (the accumulator of mul/div/cmpxchg, string instruction registers)"""
+    type = X.X86_OP_REG
+
+    def __init__(self, name, size):
+        self.name, self.size = name, size
+
+
 class Lifter:
-    def __init__(self, rw):
-        self.rw, self.pe = rw, rw.pe
+    def __init__(self, rw, bits=32):
+        self.rw, self.pe, self.bits = rw, rw.pe, bits
         self.reg = rw.cs.reg_name
         self.unimpl = defaultdict(list)
+        self.W = bits // 8                               # stack slot and pointer size
+        self.T = 'uint32_t' if bits == 32 else 'uint64_t'   # a register value
+        self.A = self.T                                  # an address
+        if bits == 32:
+            self.gpr = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']
+            names = {}
+            for r in self.gpr:
+                names[r] = (r, 4, False); names[r[1:]] = (r, 2, False)
+            for r in ('eax', 'ecx', 'edx', 'ebx'):
+                names[r[1] + 'l'] = (r, 1, False); names[r[1] + 'h'] = (r, 1, True)
+        else:
+            self.gpr = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'] + [f'r{k}' for k in range(8, 16)]
+            names = {}
+            for r in self.gpr[:8]:
+                names[r] = (r, 8, False); names['e' + r[1:]] = (r, 4, False); names[r[1:]] = (r, 2, False)
+            for r in ('rax', 'rcx', 'rdx', 'rbx'):
+                names[r[1] + 'l'] = (r, 1, False); names[r[1] + 'h'] = (r, 1, True)
+            for r in ('rsp', 'rbp', 'rsi', 'rdi'):
+                names[r[1:] + 'l'] = (r, 1, False)
+            for k in range(8, 16):
+                r = f'r{k}'
+                names[r] = (r, 8, False); names[r + 'd'] = (r, 4, False); names[r + 'w'] = (r, 2, False); names[r + 'b'] = (r, 1, False)
+        self.names = names
+        n = len(self.gpr)
+        self.LOAD = (f'{self.T} ' + ', '.join(f'{r} = c->r[{k}]' for k, r in enumerate(self.gpr)) +
+                     '; greg_t fres = c->fres, fa = c->fa, fb = c->fb; uint32_t fop = c->fop, fcf = c->fcf; '
+                     'uint8_t *const M = ' + ('pe2_mem' if bits == 32 else '0') + '; (void)M;')
+        self.SYNC = (' '.join(f'c->r[{k}] = {r};' for k, r in enumerate(self.gpr)) +
+                     ' c->fop = fop; c->fres = fres; c->fa = fa; c->fb = fb; c->fcf = fcf;')
+        self.RELOAD = (' '.join(f'{r} = c->r[{k}];' for k, r in enumerate(self.gpr)) +
+                       ' fop = c->fop; fres = c->fres; fa = c->fa; fb = c->fb; fcf = c->fcf;')
+        assert n in (8, 16)
+        # register names used by the implicit-operand instructions
+        a = self.gpr
+        self.AX, self.CX, self.DX, self.SP, self.SI, self.DI, self.BP, self.BX = a[0], a[1], a[2], a[4], a[6], a[7], a[5], a[3]
+
+    def acc(self, size, which='a'):
+        """the accumulator (or edx/rdx with which='d') at an operand size, as a register operand"""
+        nm = {('a', 1): 'al', ('a', 2): 'ax', ('a', 4): 'eax', ('a', 8): 'rax',
+              ('d', 1): 'dl', ('d', 2): 'dx', ('d', 4): 'edx', ('d', 8): 'rdx'}[(which, size)]
+        return Reg(nm, size)
 
     # ---------- block structure ----------
     def leaders(self):
@@ -69,15 +118,13 @@ class Lifter:
         for rva, i in ins.items():
             m = flow_mn(i.mnemonic)
             nxt = rva + i.size
-            if m in JCC or m in LOOPS or m in ('jecxz', 'jmp', 'call'):
+            if m in JCC or m in LOOPS or m in ('jecxz', 'jrcxz', 'jmp', 'call'):
                 op = i.operands[0]
                 if op.type == X.X86_OP_IMM and op.imm - pe.base in ins:
                     L.add(op.imm - pe.base)
                 if m != 'jmp' and nxt in ins:
                     L.add(nxt)                # a call's return site, a conditional branch's fall-through
             elif m in ('ret', 'int3', 'hlt', 'ud2') and nxt in ins:
-                L.add(nxt)
-            if i.mnemonic.startswith(('rep', 'repne', 'repe')) and nxt in ins:
                 L.add(nxt)
         # an instruction whose predecessor by address does not fall into it starts a block
         prev_end = None
@@ -92,38 +139,55 @@ class Lifter:
         return f'{self.prefix}_B{rva + self.pe.base:08x}'
 
     # ---------- operands ----------
-    def ea(self, op, lea=False):
+    def rname(self, op):
+        return op.name if isinstance(op, Reg) else self.reg(op.reg)
+
+    def ea(self, op, lea=False, insn=None):
         m = op.mem
         parts = []
+        insn = insn or self.cur
+        if m.base == X.X86_REG_RIP:
+            return hx64(insn.address + insn.size + m.disp)
         if m.base:
-            parts.append(self.r32(self.reg(m.base)))
+            parts.append(self.areg(self.reg(m.base)))
         if m.index:
-            parts.append(f'{self.r32(self.reg(m.index))} * {m.scale}u' if m.scale != 1 else self.r32(self.reg(m.index)))
+            ix = self.areg(self.reg(m.index))
+            parts.append(f'{ix} * {m.scale}u' if m.scale != 1 else ix)
         if m.disp or not parts:
-            parts.append(hx(m.disp))
-        if m.segment == X.X86_REG_FS and not lea:
+            parts.append(hx(m.disp) if self.bits == 32 else hx64(m.disp))
+        seg = m.segment
+        if not lea and seg == (X.X86_REG_FS if self.bits == 32 else X.X86_REG_GS):
             parts.append('c->fsbase')
-        elif m.segment == X.X86_REG_GS and not lea:
-            raise Unlifted('gs: segment')
-        return '(uint32_t)(' + ' + '.join(parts) + ')'
+        elif not lea and seg in (X.X86_REG_FS, X.X86_REG_GS):
+            raise Unlifted(f'{self.reg(seg)}: segment')
+        s = ' + '.join(parts)
+        if self.bits == 64 and insn.prefix[3] == 0x67:
+            return f'(uint64_t)(uint32_t)({s})'          # 32-bit addressing in 64-bit code
+        return f'({self.A})({s})'
 
-    def r32(self, name):
-        if name in R32:
+    def areg(self, name):
+        """an address register: a full register, or (32-bit addressing in 64-bit code) its low half"""
+        if name in self.gpr:
             return name
+        if self.bits == 64 and name in self.names and self.names[name][1] == 4:
+            return f'(uint32_t){self.names[name][0]}'
         raise Unlifted(f'address register {name}')
 
     def rd(self, op, size=None):
         """C expression for an integer operand's value (unsigned, zero-extended)"""
         size = size or op.size
         if op.type == X.X86_OP_REG:
-            n = self.reg(op.reg)
-            if n in R32: return n
-            if n in R16: return f'({R16[n]} & 0xffffu)'
-            if n in R8L: return f'({R8L[n]} & 0xffu)'
-            if n in R8H: return f'(({R8H[n]} >> 8) & 0xffu)'
-            raise Unlifted(f'register {n}')
+            n = self.rname(op)
+            if n not in self.names:
+                raise Unlifted(f'register {n}')
+            base, s, hi = self.names[n]
+            if hi: return f'(({base} >> 8) & 0xffu)'
+            if s == self.W: return base
+            if s == 4: return f'(uint32_t){base}'
+            return f'({base} & {MASK[s]})'
         if op.type == X.X86_OP_IMM:
-            return hx(op.imm & {1: 0xff, 2: 0xffff, 4: 0xffffffff, 8: 0xffffffff}[size])
+            v = op.imm & {1: 0xff, 2: 0xffff, 4: 0xffffffff, 8: 0xffffffffffffffff}[size]
+            return hx64(v) if size == 8 else hx(v)
         if op.type == X.X86_OP_MEM:
             return f'LD{8 * size}(M, {self.ea(op)})'
         raise Unlifted('operand')
@@ -131,12 +195,15 @@ class Lifter:
     def wr(self, op, v, ea=None):
         """C statement storing v into an integer operand (ea: an address already computed)"""
         if op.type == X.X86_OP_REG:
-            n = self.reg(op.reg)
-            if n in R32: return f'{n} = (uint32_t)({v});'
-            if n in R16: return f'{R16[n]} = ({R16[n]} & 0xffff0000u) | ((uint32_t)({v}) & 0xffffu);'
-            if n in R8L: return f'{R8L[n]} = ({R8L[n]} & 0xffffff00u) | ((uint32_t)({v}) & 0xffu);'
-            if n in R8H: return f'{R8H[n]} = ({R8H[n]} & 0xffff00ffu) | (((uint32_t)({v}) & 0xffu) << 8);'
-            raise Unlifted(f'register {n}')
+            n = self.rname(op)
+            if n not in self.names:
+                raise Unlifted(f'register {n}')
+            base, s, hi = self.names[n]
+            T = self.T
+            if hi: return f'{base} = ({base} & ~({T})0xff00u) | ((({T})({v})) & 0xffu) << 8;'
+            if s == self.W: return f'{base} = ({T})({v});'
+            if s == 4: return f'{base} = (uint32_t)({v});'      # a 32-bit write clears the upper half, as on x86-64
+            return f'{base} = ({base} & ~({T}){MASK[s]}) | (({T})({v}) & {MASK[s]});'
         if op.type == X.X86_OP_MEM:
             return f'ST{8 * op.size}(M, {ea or self.ea(op)}, ({CT[op.size]})({v}));'
         raise Unlifted('destination')
@@ -144,34 +211,44 @@ class Lifter:
     def rmw(self, op):
         """(prelude, read expr, writer) for an operand read and then written, its address computed once"""
         if op.type == X.X86_OP_MEM:
-            return [f'uint32_t ea = {self.ea(op)};'], f'LD{8 * op.size}(M, ea)', lambda v: self.wr(op, v, 'ea')
+            return [f'{self.A} ea = {self.ea(op)};'], f'LD{8 * op.size}(M, ea)', lambda v: self.wr(op, v, 'ea')
         return [], self.rd(op), lambda v: self.wr(op, v)
 
     def setf(self, kind, size, res, a='0', b='0'):
-        return f'fop = FOP({kind}, {SZ[size]}); fres = (uint32_t)({res}); fa = (uint32_t)({a}); fb = (uint32_t)({b});'
+        return f'fop = FOP({kind}, {SZ[size]}); fres = (greg_t)({res}); fa = (greg_t)({a}); fb = (greg_t)({b});'
 
     def raw(self, fl):
         return f'fop = FOP(F_RAW, 2); fres = (uint32_t)({fl}); fa = 0; fb = 0;'
 
     def sx(self, v, size):
-        return f'(uint32_t)(int32_t)({ST[size]})({v})'
+        return f'({self.T})(int64_t)({ST[size]})({v})'
 
     def xr(self, op):
-        n = self.reg(op.reg)
+        n = self.rname(op)
         if not n.startswith('xmm'): raise Unlifted(f'register {n}')
         return f'c->x[{n[3:]}]'
 
+    def isgpr(self, op):
+        return op.type == X.X86_OP_REG and self.rname(op) in self.names
+
     # ---------- exits ----------
+    def gaddr(self, rva):
+        return hx64(rva + self.pe.base) if self.bits == 64 else hx(rva + self.pe.base)
+
     def goto(self, rva):
         if rva in self.blocks:
-            return [SYNC, f'MUSTTAIL return {self.B(rva)}(c);']
-        return [f'c->eip = {hx(rva + self.pe.base)};', SYNC, 'MUSTTAIL return a64_go(c);']
+            return [self.SYNC, f'MUSTTAIL return {self.B(rva)}(c);']
+        return [f'c->eip = {self.gaddr(rva)};', self.SYNC, 'MUSTTAIL return a64_go(c);']
 
     def go_ind(self, target):
-        return [f'c->eip = {target};', SYNC, 'MUSTTAIL return a64_go(c);']
+        return [f'c->eip = {target};', self.SYNC, 'MUSTTAIL return a64_go(c);']
 
     def push(self, v):
-        return [f'{{ uint32_t pv = {v}; esp -= 4; ST32(M, esp, pv); }}']
+        W = self.W
+        return [f'{{ {self.T} pv = {v}; {self.SP} -= {W}; ST{8 * W}(M, {self.SP}, pv); }}']
+
+    def trap(self, rva, kind):
+        return [self.SYNC, f'a64_trap(c, {self.gaddr(rva)}, {kind});']
 
     # ---------- one instruction: (lines, ends the block) ----------
     def insn(self, rva, i):
@@ -179,43 +256,46 @@ class Lifter:
         ops = i.operands
         nxt = rva + i.size
         base = self.pe.base
-        if m in UNSUPPORTED or m in ('int3', 'hlt', 'int', 'ud2', 'int1', 'into'):
-            return [SYNC, f'a64_trap(c, {hx(rva + base)}, 0);'], True
-        if i.prefix[3] == 0x67:
+        self.cur = i
+        if m in ('int3', 'hlt', 'int', 'ud2', 'int1', 'into', 'syscall', 'sysenter') or (self.bits == 32 and m in UNSUPPORTED):
+            return self.trap(rva, 0), True
+        if self.bits == 32 and i.prefix[3] == 0x67:
             raise Unlifted('16-bit addressing')
+        W, SP, CX = self.W, self.SP, self.CX
         # control flow
-        if m in JCC or m == 'jecxz' or m in LOOPS:
+        if m in JCC or m in ('jecxz', 'jrcxz') or m in LOOPS:
             t = ops[0].imm - base
             if t not in self.rw.insns:
-                return [SYNC, f'a64_trap(c, {hx(rva + base)}, 1);'], True
-            if m == 'jecxz': cond = 'ecx == 0'
-            elif m == 'loop': cond = '--ecx != 0'
-            elif m == 'loope': cond = f'--ecx != 0 && f_zf(fop, fres)'
-            elif m == 'loopne': cond = f'--ecx != 0 && !f_zf(fop, fres)'
+                return self.trap(rva, 1), True
+            cx = CX if m != 'jecxz' or self.bits == 32 else '(uint32_t)' + CX
+            if m in ('jecxz', 'jrcxz'): cond = f'{cx} == 0'
+            elif m == 'loop': cond = f'--{CX} != 0'
+            elif m == 'loope': cond = f'--{CX} != 0 && f_zf(fop, fres)'
+            elif m == 'loopne': cond = f'--{CX} != 0 && !f_zf(fop, fres)'
             else: cond = COND.format(cc=CC[m[1:]])
             return [f'if ({cond}) {{'] + self.goto(t) + ['}'] + self.goto(nxt), True
         if m == 'jmp':
             if ops[0].type == X.X86_OP_IMM:
                 t = ops[0].imm - base
                 if t not in self.rw.insns:
-                    return [SYNC, f'a64_trap(c, {hx(rva + base)}, 1);'], True
+                    return self.trap(rva, 1), True
                 return self.goto(t), True
-            if ops[0].type == X.X86_OP_MEM and ops[0].size == 6:
-                return [SYNC, f'a64_trap(c, {hx(rva + base)}, 2);'], True
-            return self.go_ind(self.rd(ops[0])), True
+            if ops[0].type == X.X86_OP_MEM and ops[0].size in (6, 10):
+                return self.trap(rva, 2), True
+            return self.go_ind(self.rd(ops[0], W)), True
         if m == 'call':
             if ops[0].type == X.X86_OP_IMM:
                 t = ops[0].imm - base
                 if t not in self.rw.insns and t not in self.rw.import_targets:
-                    return [SYNC, f'a64_trap(c, {hx(rva + base)}, 1);'], True
-                return self.push(hx(nxt + base)) + self.goto(t), True
-            if ops[0].type == X.X86_OP_MEM and ops[0].size == 6:
-                return [SYNC, f'a64_trap(c, {hx(rva + base)}, 2);'], True
-            # the target is read before esp moves ("call [esp + 4]" reads the old esp)
-            return [f'{{ uint32_t t = {self.rd(ops[0])};'] + self.push(hx(nxt + base)) + self.go_ind('t') + ['}'], True
+                    return self.trap(rva, 1), True
+                return self.push(self.gaddr(nxt)) + self.goto(t), True
+            if ops[0].type == X.X86_OP_MEM and ops[0].size in (6, 10):
+                return self.trap(rva, 2), True
+            # the target is read before the stack pointer moves ("call [esp + 4]" reads the old one)
+            return [f'{{ {self.T} t = {self.rd(ops[0], W)};'] + self.push(self.gaddr(nxt)) + self.go_ind('t') + ['}'], True
         if m == 'ret':
             n = ops[0].imm if ops else 0
-            return [f'{{ uint32_t t = LD32(M, esp); esp += {4 + n}u;'] + self.go_ind('t') + ['}'], True
+            return [f'{{ {self.T} t = LD{8 * W}(M, {SP}); {SP} += {W + n}u;'] + self.go_ind('t') + ['}'], True
         h = getattr(self, 'i_' + m.replace(' ', '_'), None)
         if h is None:
             raise Unlifted(m)
@@ -227,43 +307,49 @@ class Lifter:
     # ---------- integer ----------
     def i_nop(self, i, o): return []
     i_pause = i_fwait = i_wait = i_lfence = i_prefetchnta = i_prefetcht0 = i_prefetcht1 = i_prefetcht2 = i_prefetchw = i_nop
-    i_prefetch = i_endbr32 = i_fnop = i_nop
+    i_prefetch = i_endbr32 = i_endbr64 = i_fnop = i_nop
     def i_mfence(self, i, o): return ['__atomic_thread_fence(__ATOMIC_SEQ_CST);']
     i_sfence = i_mfence
 
     def i_mov(self, i, o):
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg) in ('cs', 'ds', 'es', 'ss', 'fs', 'gs'):
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]) in SEGS:
             return []                         # loading a segment register: flat memory, nothing to do
-        if o[1].type == X.X86_OP_REG and self.reg(o[1].reg) in ('cs', 'ds', 'es', 'ss', 'fs', 'gs'):
-            sel = {'cs': 0x1b, 'ds': 0x23, 'es': 0x23, 'ss': 0x23, 'fs': 0x3b, 'gs': 0}[self.reg(o[1].reg)]
+        if o[1].type == X.X86_OP_REG and self.rname(o[1]) in SEGS:
+            sel = ({'cs': 0x1b, 'ds': 0x23, 'es': 0x23, 'ss': 0x23, 'fs': 0x3b, 'gs': 0} if self.bits == 32 else
+                   {'cs': 0x33, 'ds': 0x2b, 'es': 0x2b, 'ss': 0x2b, 'fs': 0x53, 'gs': 0x2b})[self.rname(o[1])]
             return [self.wr(o[0], hx(sel))]   # the selectors a Windows program sees
         return [self.wr(o[0], self.rd(o[1], o[0].size))]
+    i_movabs = i_mov
 
     def i_movzx(self, i, o): return [self.wr(o[0], self.rd(o[1]))]
     def i_movsx(self, i, o): return [self.wr(o[0], self.sx(self.rd(o[1]), o[1].size))]
+    i_movsxd = i_movsx
     def i_lea(self, i, o): return [self.wr(o[0], self.ea(o[1], lea=True))]
     def i_movbe(self, i, o): return [self.wr(o[0], f'__builtin_bswap{8 * o[0].size}({self.rd(o[1])})')]
 
     def i_xchg(self, i, o):
         if o[0].type == X.X86_OP_MEM or o[1].type == X.X86_OP_MEM:
             mo, ro = (o[0], o[1]) if o[0].type == X.X86_OP_MEM else (o[1], o[0])
-            return [f'{{ uint32_t ea = {self.ea(mo)}; {CT[mo.size]} v = __atomic_exchange_n(({CT[mo.size]} *)MEM(ea), ({CT[mo.size]}){self.rd(ro)}, __ATOMIC_SEQ_CST);',
+            t = CT[mo.size]
+            return [f'{{ {self.A} ea = {self.ea(mo)}; {t} v = __atomic_exchange_n(({t} *)MEM(ea), ({t}){self.rd(ro)}, __ATOMIC_SEQ_CST);',
                     self.wr(ro, 'v'), '}']
-        return [f'{{ uint32_t a = {self.rd(o[0])}, b = {self.rd(o[1])};', self.wr(o[0], 'b'), self.wr(o[1], 'a'), '}']
+        if o[0].type == X.X86_OP_REG and o[1].type == X.X86_OP_REG and o[0].reg == o[1].reg and o[0].size != 4:
+            return []                         # xchg ax, ax (16-bit nop); "xchg eax, eax" still clears the upper half
+        return [f'{{ {self.T} a = {self.rd(o[0])}, b = {self.rd(o[1])};', self.wr(o[0], 'b'), self.wr(o[1], 'a'), '}']
 
     def alu(self, i, o, kind, expr, store=True, carry=False):
-        s = o[0].size
+        s, T = o[0].size, self.T
         pre, a, w = self.rmw(o[0]) if store else ([], self.rd(o[0]), None)
         b = self.rd(o[1], s)
         lock = i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM
-        out = ['{'] + pre + [f'uint32_t b = {b};']
+        out = ['{'] + pre + [f'{T} b = {b};']
         if carry:
             out.append(f'uint32_t ci = {CF};')
         if lock and not carry and kind in ('F_ADD', 'F_SUB', 'F_LOGIC'):
             fn = {'+': 'add', '-': 'sub', '&': 'and', '|': 'or', '^': 'xor'}[expr]
-            out.append(f'uint32_t a = __atomic_fetch_{fn}(({CT[s]} *)MEM(ea), ({CT[s]})b, __ATOMIC_SEQ_CST); uint32_t r = a {expr} b;')
+            out.append(f'{T} a = __atomic_fetch_{fn}(({CT[s]} *)MEM(ea), ({CT[s]})b, __ATOMIC_SEQ_CST); {T} r = a {expr} b;')
         else:
-            out.append(f'uint32_t a = {a}; uint32_t r = a {expr} b' + (' + ci' if carry and expr == '+' else ' - ci' if carry else '') + ';')
+            out.append(f'{T} a = {a}; {T} r = a {expr} b' + (' + ci' if carry and expr == '+' else ' - ci' if carry else '') + ';')
             if store:
                 out.append(w('r'))
         out.append(self.setf(kind, s, 'r', 'a', 'b'))
@@ -286,13 +372,13 @@ class Lifter:
     def i_sbb(self, i, o): return self.alu(i, o, 'F_SBB', '-', carry=True)
 
     def incdec(self, i, o, kind, d):
-        s = o[0].size
+        s, T = o[0].size, self.T
         pre, a, w = self.rmw(o[0])
         out = ['{'] + pre + [f'fcf = {CF};']
         if i.prefix[0] == 0xf0 and o[0].type == X.X86_OP_MEM:
-            out.append(f'uint32_t r = (uint32_t)__atomic_{"add" if d > 0 else "sub"}_fetch(({CT[s]} *)MEM(ea), 1, __ATOMIC_SEQ_CST);')
+            out.append(f'{T} r = ({T})__atomic_{"add" if d > 0 else "sub"}_fetch(({CT[s]} *)MEM(ea), 1, __ATOMIC_SEQ_CST);')
         else:
-            out += [f'uint32_t r = {a} {"+" if d > 0 else "-"} 1u;', w('r')]
+            out += [f'{T} r = {a} {"+" if d > 0 else "-"} 1u;', w('r')]
         return out + [f'fop = FOP({kind}, {SZ[s]}); fres = r; fa = 0; fb = 0; }}']
 
     def i_inc(self, i, o): return self.incdec(i, o, 'F_INC', 1)
@@ -300,7 +386,7 @@ class Lifter:
 
     def i_neg(self, i, o):
         pre, a, w = self.rmw(o[0])
-        return ['{'] + pre + [f'uint32_t b = {a}; uint32_t r = 0u - b;', w('r'), self.setf('F_SUB', o[0].size, 'r', '0', 'b'), '}']
+        return ['{'] + pre + [f'{self.T} b = {a}; {self.T} r = 0u - b;', w('r'), self.setf('F_SUB', o[0].size, 'r', '0', 'b'), '}']
 
     def i_not(self, i, o):
         pre, a, w = self.rmw(o[0])
@@ -308,64 +394,81 @@ class Lifter:
 
     def i_mul(self, i, o):
         s, b = o[0].size, self.rd(o[0])
+        A, D = self.acc(s), self.acc(s, 'd')
+        if s == 8:
+            return [f'{{ unsigned __int128 p = (unsigned __int128){self.rd(A)} * {b};', self.wr(A, '(uint64_t)p'), self.wr(D, '(uint64_t)(p >> 64)'),
+                    self.setf('F_MUL', 8, '(uint64_t)p', '0', '(uint64_t)(p >> 64) != 0'), '}']
         if s == 4:
-            return [f'{{ uint64_t p = (uint64_t)eax * {b}; eax = (uint32_t)p; edx = (uint32_t)(p >> 32);', self.setf('F_MUL', 4, 'eax', '0', 'edx != 0'), '}']
+            return [f'{{ uint64_t p = (uint64_t){self.rd(A)} * {b};', self.wr(A, '(uint32_t)p'), self.wr(D, '(uint32_t)(p >> 32)'),
+                    self.setf('F_MUL', 4, '(uint32_t)p', '0', '(p >> 32) != 0'), '}']
         if s == 2:
-            return [f'{{ uint32_t p = (eax & 0xffffu) * {b};', self.wr(self.fake('ax'), 'p'), self.wr(self.fake('dx'), 'p >> 16'), self.setf('F_MUL', 2, 'p', '0', '(p >> 16) != 0'), '}']
-        return [f'{{ uint32_t p = (eax & 0xffu) * {b}; eax = (eax & 0xffff0000u) | (p & 0xffffu);', self.setf('F_MUL', 1, 'p', '0', '(p >> 8) != 0'), '}']
-
-    def fake(self, name):
-        class R:  # a register operand built by hand
-            type = X.X86_OP_REG
-        r = R(); r.reg = {'ax': X.X86_REG_AX, 'dx': X.X86_REG_DX, 'al': X.X86_REG_AL, 'eax': X.X86_REG_EAX}[name]
-        r.size = 2 if name in ('ax', 'dx') else 1 if name == 'al' else 4
-        return r
+            return [f'{{ uint32_t p = {self.rd(A)} * {b};', self.wr(A, 'p'), self.wr(D, 'p >> 16'), self.setf('F_MUL', 2, 'p', '0', '(p >> 16) != 0'), '}']
+        return [f'{{ uint32_t p = {self.rd(A)} * {b};', self.wr(self.acc(2), 'p'), self.setf('F_MUL', 1, 'p', '0', '(p >> 8) != 0'), '}']
 
     def i_imul(self, i, o):
         if len(o) == 1:
             s, b = o[0].size, self.rd(o[0])
+            A, D = self.acc(s), self.acc(s, 'd')
+            if s == 8:
+                return [f'{{ __int128 p = (__int128)(int64_t){self.rd(A)} * (int64_t){b};', self.wr(A, '(uint64_t)p'), self.wr(D, '(uint64_t)((unsigned __int128)p >> 64)'),
+                        self.setf('F_MUL', 8, '(uint64_t)p', '0', 'p != (int64_t)p'), '}']
             if s == 4:
-                return [f'{{ int64_t p = (int64_t)(int32_t)eax * (int32_t){b}; eax = (uint32_t)p; edx = (uint32_t)((uint64_t)p >> 32);', self.setf('F_MUL', 4, 'eax', '0', 'p != (int32_t)p'), '}']
+                return [f'{{ int64_t p = (int64_t)(int32_t){self.rd(A)} * (int32_t){b};', self.wr(A, '(uint32_t)p'), self.wr(D, '(uint32_t)((uint64_t)p >> 32)'),
+                        self.setf('F_MUL', 4, '(uint32_t)p', '0', 'p != (int32_t)p'), '}']
             if s == 2:
-                return [f'{{ int32_t p = (int16_t)eax * (int16_t){b};', self.wr(self.fake('ax'), 'p'), self.wr(self.fake('dx'), '(uint32_t)p >> 16'), self.setf('F_MUL', 2, 'p', '0', 'p != (int16_t)p'), '}']
-            return [f'{{ int32_t p = (int8_t)eax * (int8_t){b}; eax = (eax & 0xffff0000u) | ((uint32_t)p & 0xffffu);', self.setf('F_MUL', 1, 'p', '0', 'p != (int8_t)p'), '}']
+                return [f'{{ int32_t p = (int16_t){self.rd(A)} * (int16_t){b};', self.wr(A, 'p'), self.wr(D, '(uint32_t)p >> 16'), self.setf('F_MUL', 2, 'p', '0', 'p != (int16_t)p'), '}']
+            return [f'{{ int32_t p = (int8_t){self.rd(A)} * (int8_t){b};', self.wr(self.acc(2), 'p'), self.setf('F_MUL', 1, 'p', '0', 'p != (int8_t)p'), '}']
         s = o[0].size
         a, b = (self.rd(o[0]), self.rd(o[1], s)) if len(o) == 2 else (self.rd(o[1]), self.rd(o[2], s))
-        if s == 2 and len(o) == 3:
-            b = hx(o[2].imm & 0xffff)
+        if s == 8:
+            return [f'{{ __int128 p = (__int128)(int64_t){a} * (int64_t){b};', self.wr(o[0], '(uint64_t)p'), self.setf('F_MUL', 8, '(uint64_t)p', '0', 'p != (int64_t)p'), '}']
         return [f'{{ int64_t p = (int64_t)({ST[s]}){a} * ({ST[s]}){b};', self.wr(o[0], 'p'), self.setf('F_MUL', s, 'p', '0', f'p != ({ST[s]})p'), '}']
+
+    def divtrap(self, i):
+        return f'{{ {self.SYNC} a64_trap(c, {hx64(i.address)}, 3); }}'
 
     def i_div(self, i, o):
         s, d = o[0].size, self.rd(o[0])
-        trap = f'{{ {SYNC} a64_trap(c, {hx(i.address)}, 3); }}'
+        A, D, trap = self.acc(s), self.acc(s, 'd'), self.divtrap(i)
+        if s == 8:
+            return [f'{{ uint64_t d = {d}; unsigned __int128 n = (unsigned __int128){self.rd(D)} << 64 | {self.rd(A)}; if (!d || n / d > ~0ull) {trap}',
+                    self.wr(A, '(uint64_t)(n / d)'), self.wr(D, '(uint64_t)(n % d)'), '}']
         if s == 4:
-            return [f'{{ uint32_t d = {d}; uint64_t n = (uint64_t)edx << 32 | eax; if (!d || n / d > 0xffffffffu) {trap} eax = (uint32_t)(n / d); edx = (uint32_t)(n % d); }}']
+            return [f'{{ uint32_t d = {d}; uint64_t n = (uint64_t){self.rd(D)} << 32 | {self.rd(A)}; if (!d || n / d > 0xffffffffu) {trap}',
+                    self.wr(A, '(uint32_t)(n / d)'), self.wr(D, '(uint32_t)(n % d)'), '}']
         if s == 2:
-            return [f'{{ uint32_t d = {d}; uint32_t n = (edx & 0xffffu) << 16 | (eax & 0xffffu); if (!d || n / d > 0xffffu) {trap}',
-                    self.wr(self.fake('ax'), 'n / d'), self.wr(self.fake('dx'), 'n % d'), '}']
-        return [f'{{ uint32_t d = {d}; uint32_t n = eax & 0xffffu; if (!d || n / d > 0xffu) {trap} eax = (eax & 0xffff0000u) | (n % d) << 8 | (n / d); }}']
+            return [f'{{ uint32_t d = {d}; uint32_t n = {self.rd(D)} << 16 | {self.rd(A)}; if (!d || n / d > 0xffffu) {trap}',
+                    self.wr(A, 'n / d'), self.wr(D, 'n % d'), '}']
+        return [f'{{ uint32_t d = {d}; uint32_t n = {self.rd(self.acc(2))}; if (!d || n / d > 0xffu) {trap}', self.wr(self.acc(2), '(n % d) << 8 | (n / d)'), '}']
 
     def i_idiv(self, i, o):
         s, d = o[0].size, self.rd(o[0])
-        trap = f'{{ {SYNC} a64_trap(c, {hx(i.address)}, 3); }}'
+        A, D, trap = self.acc(s), self.acc(s, 'd'), self.divtrap(i)
+        if s == 8:
+            return [f'{{ __int128 d = (int64_t){d}; __int128 n = (__int128)((unsigned __int128){self.rd(D)} << 64 | {self.rd(A)}); if (!d) {trap} if (d == -1 && n == -(__int128)1 << 63) {trap}',
+                    f'__int128 q = n / d; if (q != (int64_t)q) {trap}', self.wr(A, '(uint64_t)q'), self.wr(D, '(uint64_t)(n % d)'), '}']
         if s == 4:
-            return [f'{{ int64_t d = (int32_t){d}; int64_t n = (int64_t)((uint64_t)edx << 32 | eax); if (!d || (n == INT64_MIN && d == -1)) {trap} int64_t q = n / d; if (q != (int32_t)q) {trap} eax = (uint32_t)q; edx = (uint32_t)(n % d); }}']
+            return [f'{{ int64_t d = (int32_t){d}; int64_t n = (int64_t)((uint64_t){self.rd(D)} << 32 | {self.rd(A)}); if (!d || (n == INT64_MIN && d == -1)) {trap}',
+                    f'int64_t q = n / d; if (q != (int32_t)q) {trap}', self.wr(A, '(uint32_t)q'), self.wr(D, '(uint32_t)(n % d)'), '}']
         if s == 2:
-            return [f'{{ int32_t d = (int16_t){d}; int32_t n = (int32_t)((edx & 0xffffu) << 16 | (eax & 0xffffu)); if (!d) {trap} int32_t q = n / d; if (q != (int16_t)q) {trap}',
-                    self.wr(self.fake('ax'), 'q'), self.wr(self.fake('dx'), 'n % d'), '}']
-        return [f'{{ int32_t d = (int8_t){d}; int32_t n = (int16_t)eax; if (!d) {trap} int32_t q = n / d; if (q != (int8_t)q) {trap} eax = (eax & 0xffff0000u) | ((uint32_t)(n % d) & 0xff) << 8 | ((uint32_t)q & 0xff); }}']
+            return [f'{{ int32_t d = (int16_t){d}; int32_t n = (int32_t)({self.rd(D)} << 16 | {self.rd(A)}); if (!d) {trap} int32_t q = n / d; if (q != (int16_t)q) {trap}',
+                    self.wr(A, 'q'), self.wr(D, 'n % d'), '}']
+        return [f'{{ int32_t d = (int8_t){d}; int32_t n = (int16_t){self.rd(self.acc(2))}; if (!d) {trap} int32_t q = n / d; if (q != (int8_t)q) {trap}',
+                self.wr(self.acc(2), '((uint32_t)(n % d) & 0xff) << 8 | ((uint32_t)q & 0xff)'), '}']
+
+    def count(self, o, s):
+        """shift count, masked as x86 does: 63 for 64-bit operands, 31 for the rest"""
+        cnt = '1u' if len(o) == 1 else self.rd(o[1], 1) if o[1].type != X.X86_OP_IMM else hx(o[1].imm & 0xff)
+        return f'({cnt}) & {63 if s == 8 else 31}u'
 
     def shift(self, i, o, kind):
-        s, bits = o[0].size, 8 * o[0].size
+        s, T = o[0].size, self.T
         pre, a, w = self.rmw(o[0])
-        cnt = '1u' if len(o) == 1 else self.rd(o[1], 1) if o[1].type != X.X86_OP_IMM else hx(o[1].imm & 0x1f)
-        if kind == 'F_SHL': e = f'(uint32_t)((uint64_t)a << n)'
+        if kind == 'F_SHL': e = '(a << n)'
         elif kind == 'F_SHR': e = 'a >> n'
-        else: e = f'(uint32_t)((int64_t)({ST[s]})a >> n)'
-        body = [f'uint32_t a = {a}; uint32_t r = {e};', w('r'), self.setf(kind, s, 'r', 'a', 'n')]
-        if bits < 32 and kind == 'F_SHR':
-            body[0] = f'uint32_t a = {a} & {MASK[s]}; uint32_t r = {e};'
-        return ['{'] + pre + [f'uint32_t n = ({cnt}) & 31u; if (n) {{'] + body + ['} }']
+        else: e = f'({T})((int64_t)({ST[s]})a >> n)'
+        body = [f'{T} a = {a} & {MASK[s]}; {T} r = {e};', w('r'), self.setf(kind, s, 'r', 'a', 'n')]
+        return ['{'] + pre + [f'uint32_t n = {self.count(o, s)}; if (n) {{'] + body + ['} }']
 
     def i_shl(self, i, o): return self.shift(i, o, 'F_SHL')
     i_sal = i_shl
@@ -373,24 +476,23 @@ class Lifter:
     def i_sar(self, i, o): return self.shift(i, o, 'F_SAR')
 
     def rot(self, i, o, left, through):
-        s, bits = o[0].size, 8 * o[0].size
+        s, bits, T = o[0].size, 8 * o[0].size, self.T
         pre, a, w = self.rmw(o[0])
-        cnt = '1u' if len(o) == 1 else self.rd(o[1], 1) if o[1].type != X.X86_OP_IMM else hx(o[1].imm & 0x1f)
-        msb = f'(r >> {bits - 1}) & 1u'
+        msb = f'(uint32_t)((r >> {bits - 1}) & 1u)'
         if not through:
             nn = f'n % {bits}u' if bits < 32 else 'n'
             e = f'(a << k | a >> ({bits}u - k)) & {MASK[s]}' if left else f'(a >> k | a << ({bits}u - k)) & {MASK[s]}'
-            cf = 'r & 1u' if left else msb
-            of = f'({msb}) ^ (r & 1u)' if left else f'(({msb}) ^ ((r >> {bits - 2}) & 1u))'
-            body = [f'uint32_t a = {a} & {MASK[s]}; uint32_t k = {nn}; uint32_t r = k ? {e} : a;', w('r'),
+            cf = '(uint32_t)(r & 1u)' if left else msb
+            of = f'({msb}) ^ (uint32_t)(r & 1u)' if left else f'(({msb}) ^ (uint32_t)((r >> {bits - 2}) & 1u))'
+            body = [f'{T} a = {a} & {MASK[s]}; uint32_t k = {nn}; {T} r = k ? {e} : a;', w('r'),
                     f'uint32_t fl = {EFL}; fl = (fl & ~(FL_CF | FL_OF)) | ({cf}) | ({of}) << 11;', self.raw('fl')]
         else:
-            step = (f'uint32_t o = (r >> {bits - 1}) & 1u; r = ((r << 1) | cf) & {MASK[s]}; cf = o;' if left else
-                    f'uint32_t o = r & 1u; r = (r >> 1) | (cf << {bits - 1}); cf = o;')
+            step = (f'uint32_t o = (uint32_t)((r >> {bits - 1}) & 1u); r = ((r << 1) | cf) & {MASK[s]}; cf = o;' if left else
+                    f'uint32_t o = (uint32_t)(r & 1u); r = (r >> 1) | (({T})cf << {bits - 1}); cf = o;')
             nn = f'n % {bits + 1}u' if bits < 32 else 'n'
-            body = [f'uint32_t r = {a} & {MASK[s]}; uint32_t cf = {CF}; for (uint32_t k = {nn}; k; k--) {{ {step} }}', w('r'),
+            body = [f'{T} r = {a} & {MASK[s]}; uint32_t cf = {CF}; for (uint32_t k = {nn}; k; k--) {{ {step} }}', w('r'),
                     f'uint32_t fl = {EFL}; fl = (fl & ~(FL_CF | FL_OF)) | cf | ((({msb}) ^ cf) << 11);', self.raw('fl')]
-        return ['{'] + pre + [f'uint32_t n = ({cnt}) & 31u; if (n) {{'] + body + ['} }']
+        return ['{'] + pre + [f'uint32_t n = {self.count(o, s)}; if (n) {{'] + body + ['} }']
 
     def i_rol(self, i, o): return self.rot(i, o, True, False)
     def i_ror(self, i, o): return self.rot(i, o, False, False)
@@ -398,35 +500,38 @@ class Lifter:
     def i_rcr(self, i, o): return self.rot(i, o, False, True)
 
     def dshift(self, i, o, left):
-        s, bits = o[0].size, 8 * o[0].size
+        s, bits, T = o[0].size, 8 * o[0].size, self.T
         pre, a, w = self.rmw(o[0])
         b = self.rd(o[1])
-        cnt = self.rd(o[2], 1) if o[2].type != X.X86_OP_IMM else hx(o[2].imm & 0x1f)
-        if bits == 32:
+        cnt = self.rd(o[2], 1) if o[2].type != X.X86_OP_IMM else hx(o[2].imm & 0xff)
+        if bits == 64:
+            e = '(a << n) | (b >> (64 - n))' if left else '(a >> n) | (b << (64 - n))'
+        elif bits == 32:
             e = '(uint32_t)((((uint64_t)a << 32 | b) << n) >> 32)' if left else '(uint32_t)(((uint64_t)b << 32 | a) >> n)'
         else:
-            e = f'(uint32_t)((((uint64_t)a << 16 | b) << n) >> 16)' if left else f'(uint32_t)(((uint64_t)b << 16 | a) >> n)'
-        return ['{'] + pre + [f'uint32_t n = ({cnt}) & 31u; if (n) {{ uint32_t a = {a}, b = {b}; uint32_t r = {e};', w('r'),
+            e = '(uint32_t)((((uint64_t)a << 16 | b) << n) >> 16)' if left else '(uint32_t)(((uint64_t)b << 16 | a) >> n)'
+        return ['{'] + pre + [f'uint32_t n = ({cnt}) & {63 if s == 8 else 31}u; if (n) {{ {T} a = {a}, b = {b}; {T} r = {e};', w('r'),
                               self.setf('F_SHL' if left else 'F_SHR', s, 'r', 'a', 'n'), '} }']
 
     def i_shld(self, i, o): return self.dshift(i, o, True)
     def i_shrd(self, i, o): return self.dshift(i, o, False)
 
     def bitop(self, i, o, how):
-        s = o[0].size
+        s, T = o[0].size, self.T
+        one = '1ull' if s == 8 else '1u'
         if o[0].type == X.X86_OP_MEM:
             if o[1].type == X.X86_OP_IMM:
-                pre = [f'uint32_t ea = {self.ea(o[0])}; uint32_t k = {hx(o[1].imm & (8 * s - 1))};']
+                pre = [f'{self.A} ea = {self.ea(o[0])}; uint32_t k = {hx(o[1].imm & (8 * s - 1))};']
             else:   # a register bit offset addresses memory beyond the operand
-                pre = [f'int32_t off = (int32_t){self.rd(o[1])}; uint32_t ea = {self.ea(o[0])} + (uint32_t)((off >> {3 + SZ[s]}) * {s}); uint32_t k = (uint32_t)off & {8 * s - 1}u;']
+                pre = [f'int64_t off = (int64_t)({ST[s]}){self.rd(o[1])}; {self.A} ea = {self.ea(o[0])} + ({self.A})((off >> {3 + SZ[s]}) * {s}); uint32_t k = (uint32_t)off & {8 * s - 1}u;']
             a, w = f'LD{8 * s}(M, ea)', (lambda v: self.wr(o[0], v, 'ea'))
         else:
-            pre = [f'uint32_t k = {self.rd(o[1])} & {8 * s - 1}u;']
+            pre = [f'uint32_t k = (uint32_t){self.rd(o[1])} & {8 * s - 1}u;']
             a, w = self.rd(o[0]), (lambda v: self.wr(o[0], v))
-        out = ['{'] + pre + [f'uint32_t a = {a}; uint32_t bit = (a >> k) & 1u;']
-        if how == 's': out.append(w('a | (1u << k)'))
-        if how == 'r': out.append(w('a & ~(1u << k)'))
-        if how == 'c': out.append(w('a ^ (1u << k)'))
+        out = ['{'] + pre + [f'{T} a = {a}; uint32_t bit = (uint32_t)(a >> k) & 1u;']
+        if how == 's': out.append(w(f'a | ({one} << k)'))
+        if how == 'r': out.append(w(f'a & ~({one} << k)'))
+        if how == 'c': out.append(w(f'a ^ ({one} << k)'))
         return out + [f'uint32_t fl = ({EFL} & ~FL_CF) | bit;', self.raw('fl'), '}']
 
     def i_bt(self, i, o): return self.bitop(i, o, '')
@@ -435,54 +540,66 @@ class Lifter:
     def i_btc(self, i, o): return self.bitop(i, o, 'c')
 
     def i_bsf(self, i, o):
-        return [f'{{ uint32_t v = {self.rd(o[1])}; if (v) {{', self.wr(o[0], '__builtin_ctz(v)'), '}', self.setf('F_LOGIC', 4, 'v'), '}']
+        ll = 'll' if o[0].size == 8 else ''
+        return [f'{{ {self.T} v = {self.rd(o[1])}; if (v) {{', self.wr(o[0], f'__builtin_ctz{ll}(v)'), '}', self.setf('F_LOGIC', o[0].size, 'v'), '}']
 
     def i_bsr(self, i, o):
-        return [f'{{ uint32_t v = {self.rd(o[1])}; if (v) {{', self.wr(o[0], '31 - __builtin_clz(v)'), '}', self.setf('F_LOGIC', 4, 'v'), '}']
+        ll, top = ('ll', 63) if o[0].size == 8 else ('', 31)
+        return [f'{{ {self.T} v = {self.rd(o[1])}; if (v) {{', self.wr(o[0], f'{top} - __builtin_clz{ll}(v)'), '}', self.setf('F_LOGIC', o[0].size, 'v'), '}']
 
     def i_tzcnt(self, i, o):
-        s = o[0].size
-        return [f'{{ uint32_t v = {self.rd(o[1])}; uint32_t r = v ? (uint32_t)__builtin_ctz(v) : {8 * s}u;', self.wr(o[0], 'r'),
-                self.raw(f'(v == 0 ? FL_CF : 0) | (r == 0 ? FL_ZF : 0)'), '}']
+        s = o[0].size; ll = 'll' if s == 8 else ''
+        return [f'{{ {self.T} v = {self.rd(o[1])}; uint32_t r = v ? (uint32_t)__builtin_ctz{ll}(v) : {8 * s}u;', self.wr(o[0], 'r'),
+                self.raw('(v == 0 ? FL_CF : 0) | (r == 0 ? FL_ZF : 0)'), '}']
 
     def i_lzcnt(self, i, o):
-        s = o[0].size
-        return [f'{{ uint32_t v = {self.rd(o[1])}; uint32_t r = v ? (uint32_t)__builtin_clz(v) - {32 - 8 * s}u : {8 * s}u;', self.wr(o[0], 'r'),
-                self.raw(f'(v == 0 ? FL_CF : 0) | (r == 0 ? FL_ZF : 0)'), '}']
+        s = o[0].size; ll = 'll' if s == 8 else ''
+        sub = 0 if s == 8 else 32 - 8 * s
+        return [f'{{ {self.T} v = {self.rd(o[1])}; uint32_t r = v ? (uint32_t)__builtin_clz{ll}(v) - {sub}u : {8 * s}u;', self.wr(o[0], 'r'),
+                self.raw('(v == 0 ? FL_CF : 0) | (r == 0 ? FL_ZF : 0)'), '}']
 
     def i_popcnt(self, i, o):
-        return [f'{{ uint32_t v = {self.rd(o[1])};', self.wr(o[0], '__builtin_popcount(v)'), self.raw('v == 0 ? FL_ZF : 0'), '}']
+        ll = 'll' if o[0].size == 8 else ''
+        return [f'{{ {self.T} v = {self.rd(o[1])};', self.wr(o[0], f'__builtin_popcount{ll}(v)'), self.raw('v == 0 ? FL_ZF : 0'), '}']
 
-    def i_bswap(self, i, o): return [self.wr(o[0], f'__builtin_bswap32({self.rd(o[0])})')]
-    def i_cdq(self, i, o): return ['edx = (uint32_t)((int32_t)eax >> 31);']
-    def i_cwde(self, i, o): return ['eax = (uint32_t)(int32_t)(int16_t)eax;']
-    def i_cbw(self, i, o): return ['eax = (eax & 0xffff0000u) | ((uint32_t)(int16_t)(int8_t)eax & 0xffffu);']
-    def i_cwd(self, i, o): return ['edx = (edx & 0xffff0000u) | (((int16_t)eax < 0) ? 0xffffu : 0u);']
+    def i_bswap(self, i, o): return [self.wr(o[0], f'__builtin_bswap{8 * o[0].size}({self.rd(o[0])})')]
+    def i_cdq(self, i, o): return [self.wr(self.acc(4, 'd'), f'(uint32_t)((int32_t){self.rd(self.acc(4))} >> 31)')]
+    def i_cqo(self, i, o): return [self.wr(self.acc(8, 'd'), f'(uint64_t)((int64_t){self.rd(self.acc(8))} >> 63)')]
+    def i_cwde(self, i, o): return [self.wr(self.acc(4), f'(uint32_t)(int32_t)(int16_t){self.rd(self.acc(2))}')]
+    def i_cdqe(self, i, o): return [self.wr(self.acc(8), f'(uint64_t)(int64_t)(int32_t){self.rd(self.acc(4))}')]
+    def i_cbw(self, i, o): return [self.wr(self.acc(2), f'(uint32_t)(int16_t)(int8_t){self.rd(self.acc(1))}')]
+    def i_cwd(self, i, o): return [self.wr(self.acc(2, 'd'), f'((int16_t){self.rd(self.acc(2))} < 0) ? 0xffffu : 0u')]
 
     def i_xadd(self, i, o):
-        s = o[0].size
+        s, T = o[0].size, self.T
         if o[0].type == X.X86_OP_MEM:
-            return [f'{{ uint32_t ea = {self.ea(o[0])}; uint32_t b = {self.rd(o[1])}; uint32_t a = __atomic_fetch_add(({CT[s]} *)MEM(ea), ({CT[s]})b, __ATOMIC_SEQ_CST);',
+            return [f'{{ {self.A} ea = {self.ea(o[0])}; {T} b = {self.rd(o[1])}; {T} a = __atomic_fetch_add(({CT[s]} *)MEM(ea), ({CT[s]})b, __ATOMIC_SEQ_CST);',
                     self.wr(o[1], 'a'), self.setf('F_ADD', s, 'a + b', 'a', 'b'), '}']
-        return [f'{{ uint32_t a = {self.rd(o[0])}, b = {self.rd(o[1])};', self.wr(o[1], 'a'), self.wr(o[0], 'a + b'), self.setf('F_ADD', s, 'a + b', 'a', 'b'), '}']
+        return [f'{{ {T} a = {self.rd(o[0])}, b = {self.rd(o[1])};', self.wr(o[1], 'a'), self.wr(o[0], 'a + b'), self.setf('F_ADD', s, 'a + b', 'a', 'b'), '}']
 
     def i_cmpxchg(self, i, o):
-        s = o[0].size
-        acc = self.fake({1: 'al', 2: 'ax', 4: 'eax'}[s])
+        s, T = o[0].size, self.T
+        acc = self.acc(s)
         if o[0].type == X.X86_OP_MEM:
-            return [f'{{ uint32_t ea = {self.ea(o[0])}; {CT[s]} exp = ({CT[s]}){self.rd(acc)};',
+            return [f'{{ {self.A} ea = {self.ea(o[0])}; {CT[s]} exp = ({CT[s]}){self.rd(acc)};',
                     f'__atomic_compare_exchange_n(({CT[s]} *)MEM(ea), &exp, ({CT[s]}){self.rd(o[1])}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
-                    f'uint32_t a = {self.rd(acc)};', self.setf('F_SUB', s, 'a - exp', 'a', 'exp'), self.wr(acc, 'exp'), '}']
-        return [f'{{ uint32_t a = {self.rd(acc)}, d = {self.rd(o[0])};', self.setf('F_SUB', s, 'a - d', 'a', 'd'),
+                    f'{T} a = {self.rd(acc)};', self.setf('F_SUB', s, 'a - exp', 'a', 'exp'), self.wr(acc, 'exp'), '}']
+        return [f'{{ {T} a = {self.rd(acc)}, d = {self.rd(o[0])};', self.setf('F_SUB', s, 'a - d', 'a', 'd'),
                 f'if ((a & {MASK[s]}) == d) {{', self.wr(o[0], self.rd(o[1])), '} else {', self.wr(acc, 'd'), '} }']
 
     def i_cmpxchg8b(self, i, o):
-        return [f'{{ uint32_t ea = {self.ea(o[0])}; uint64_t exp = (uint64_t)edx << 32 | eax;',
-                'int ok = __atomic_compare_exchange_n((uint64_t *)MEM(ea), &exp, (uint64_t)ecx << 32 | ebx, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
-                f'eax = (uint32_t)exp; edx = (uint32_t)(exp >> 32); uint32_t fl = ({EFL} & ~FL_ZF) | (ok ? FL_ZF : 0);', self.raw('fl'), '}']
+        A, D, B, C = self.acc(4), self.acc(4, 'd'), Reg('ebx', 4), Reg('ecx', 4)
+        return [f'{{ {self.A} ea = {self.ea(o[0])}; uint64_t exp = (uint64_t){self.rd(D)} << 32 | {self.rd(A)};',
+                f'int ok = __atomic_compare_exchange_n((uint64_t *)MEM(ea), &exp, (uint64_t){self.rd(C)} << 32 | {self.rd(B)}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
+                self.wr(A, '(uint32_t)exp'), self.wr(D, '(uint32_t)(exp >> 32)'), f'uint32_t fl = ({EFL} & ~FL_ZF) | (ok ? FL_ZF : 0);', self.raw('fl'), '}']
 
-    def i_lahf(self, i, o): return [f'eax = (eax & 0xffff00ffu) | ((({EFL}) & 0xd5u) | 2u) << 8;']
-    def i_sahf(self, i, o): return [f'{{ uint32_t fl = ({EFL} & ~0xd5u) | ((eax >> 8) & 0xd5u);', self.raw('fl'), '}']
+    def i_cmpxchg16b(self, i, o):
+        return [f'{{ uint64_t ea = {self.ea(o[0])}; unsigned __int128 exp = (unsigned __int128)rdx << 64 | rax;',
+                'int ok = __atomic_compare_exchange_n((unsigned __int128 *)MEM(ea), &exp, (unsigned __int128)rcx << 64 | rbx, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
+                f'rax = (uint64_t)exp; rdx = (uint64_t)(exp >> 64); uint32_t fl = ({EFL} & ~FL_ZF) | (ok ? FL_ZF : 0);', self.raw('fl'), '}']
+
+    def i_lahf(self, i, o): return [self.wr(Reg('ah', 1), f'(({EFL}) & 0xd5u) | 2u')]
+    def i_sahf(self, i, o): return [f'{{ uint32_t fl = ({EFL} & ~0xd5u) | ((uint32_t)({self.AX} >> 8) & 0xd5u);', self.raw('fl'), '}']
     def i_clc(self, i, o): return [f'{{ uint32_t fl = {EFL} & ~FL_CF;', self.raw('fl'), '}']
     def i_stc(self, i, o): return [f'{{ uint32_t fl = {EFL} | FL_CF;', self.raw('fl'), '}']
     def i_cmc(self, i, o): return [f'{{ uint32_t fl = {EFL} ^ FL_CF;', self.raw('fl'), '}']
@@ -490,19 +607,20 @@ class Lifter:
     def i_std(self, i, o): return ['c->df = 1;']
 
     def i_push(self, i, o):
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg) in ('cs', 'ds', 'es', 'ss', 'fs', 'gs'):
-            return self.push(hx({'cs': 0x1b, 'fs': 0x3b, 'gs': 0}.get(self.reg(o[0].reg), 0x23)))
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]) in SEGS:
+            return self.push(hx({'cs': 0x1b, 'fs': 0x3b, 'gs': 0}.get(self.rname(o[0]), 0x23)))
         if o[0].size == 2:
-            return [f'{{ uint32_t pv = {self.rd(o[0])}; esp -= 2; ST16(M, esp, (uint16_t)pv); }}']
-        return self.push(self.rd(o[0], 4))
+            return [f'{{ uint32_t pv = {self.rd(o[0])}; {self.SP} -= 2; ST16(M, {self.SP}, (uint16_t)pv); }}']
+        return self.push(self.rd(o[0], self.W))
 
     def i_pop(self, i, o):
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg) in ('cs', 'ds', 'es', 'ss', 'fs', 'gs'):
-            return ['esp += 4;']
+        SP, W = self.SP, self.W
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]) in SEGS:
+            return [f'{SP} += {W};']
         if o[0].size == 2:
-            return ['{ uint32_t v = LD16(M, esp); esp += 2;', self.wr(o[0], 'v'), '}']
-        # pop [esp + x] addresses memory with the esp after the pop, as on x86
-        return ['{ uint32_t v = LD32(M, esp); esp += 4;', self.wr(o[0], 'v'), '}']
+            return [f'{{ uint32_t v = LD16(M, {SP}); {SP} += 2;', self.wr(o[0], 'v'), '}']
+        # pop [esp + x] addresses memory with the stack pointer after the pop, as on x86
+        return [f'{{ {self.T} v = LD{8 * W}(M, {SP}); {SP} += {W};', self.wr(o[0], 'v'), '}']
 
     def i_pushal(self, i, o):
         return ['{ uint32_t s0 = esp; esp -= 32; ST32(M, esp + 28, eax); ST32(M, esp + 24, ecx); ST32(M, esp + 20, edx); ST32(M, esp + 16, ebx);',
@@ -513,30 +631,42 @@ class Lifter:
                 'edx = LD32(M, esp + 20); ecx = LD32(M, esp + 24); eax = LD32(M, esp + 28); esp += 32;']
 
     def i_pushfd(self, i, o): return self.push(f'({EFL}) | 0x202u | (c->df << 10)')
+    i_pushfq = i_pushfd
     def i_popfd(self, i, o):
-        return [f'{{ uint32_t fl = LD32(M, esp); esp += 4; c->df = (fl >> 10) & 1u;', self.raw('fl & FL_ARITH'), '}']
+        SP, W = self.SP, self.W
+        return [f'{{ uint32_t fl = (uint32_t)LD{8 * W}(M, {SP}); {SP} += {W}; c->df = (fl >> 10) & 1u;', self.raw('fl & FL_ARITH'), '}']
+    i_popfq = i_popfd
 
-    def i_leave(self, i, o): return ['esp = ebp; ebp = LD32(M, esp); esp += 4;']
+    def i_leave(self, i, o):
+        SP, BP, W = self.SP, self.BP, self.W
+        return [f'{SP} = {BP}; {BP} = LD{8 * W}(M, {SP}); {SP} += {W};']
 
     def i_enter(self, i, o):
         if o[1].imm != 0:
             return None
-        return self.push('ebp') + [f'ebp = esp; esp -= {hx(o[0].imm)};']
+        return self.push(self.BP) + [f'{self.BP} = {self.SP}; {self.SP} -= {hx(o[0].imm)};']
 
-    def i_xlatb(self, i, o): return ['eax = (eax & 0xffffff00u) | LD8(M, ebx + (eax & 0xffu));']
+    def i_xlatb(self, i, o): return [self.wr(self.acc(1), f'LD8(M, {self.BX} + {self.rd(self.acc(1))})')]
 
-    def i_cpuid(self, i, o): return [SYNC, 'a64_cpuid(c);', RELOAD]
-    def i_rdtsc(self, i, o): return ['{ uint64_t t = a64_rdtsc(); eax = (uint32_t)t; edx = (uint32_t)(t >> 32); }']
+    def i_cpuid(self, i, o): return [self.SYNC, 'a64_cpuid(c);', self.RELOAD]
+    def i_rdtsc(self, i, o):
+        return ['{ uint64_t t = a64_rdtsc();', self.wr(self.acc(4), '(uint32_t)t'), self.wr(self.acc(4, 'd'), '(uint32_t)(t >> 32)'), '}']
 
     def setcc(self, cc): return lambda i, o: [self.wr(o[0], COND.format(cc=cc))]
-    def cmovcc(self, cc): return lambda i, o: [f'if ({COND.format(cc=cc)}) {{', self.wr(o[0], self.rd(o[1])), '}']
+
+    def cmovcc(self, cc):
+        def h(i, o):
+            if self.bits == 64 and o[0].size == 4:      # a 32-bit cmov clears the upper half even when it does not move
+                return [self.wr(o[0], f'{COND.format(cc=cc)} ? {self.rd(o[1])} : {self.rd(o[0])}')]
+            return [f'if ({COND.format(cc=cc)}) {{', self.wr(o[0], self.rd(o[1])), '}']
+        return h
 
     def __getattr__(self, name):
         if name.startswith('i_set') and name[5:] in CC: return self.setcc(CC[name[5:]])
         if name.startswith('i_cmov') and name[6:] in CC: return self.cmovcc(CC[name[6:]])
         if name.startswith('i_') and name[2:] in STRING_OPS: return lambda i, o: self.string(i, o)
         if name.startswith('i_') and name[2:] in FCMOV: return lambda i, o: self.fcmov(i, o, FCMOV[name[2:]])
-        if name.startswith('i_') and name[2:] in X87_ARITH or name[2:-1] in X87_ARITH:
+        if name.startswith('i_') and (name[2:] in X87_ARITH or name[2:-1] in X87_ARITH):
             return lambda i, o: self.farith(i, o)
         if name.startswith('i_cmp') and name[-2:] in ('ss', 'sd', 'ps', 'pd') and name[5:-2] in SSE_PRED:
             return lambda i, o: self.ssecmp(i, o, SSE_PRED[name[5:-2]], name[-2:])
@@ -546,28 +676,31 @@ class Lifter:
     def string(self, i, o):
         mn = i.mnemonic.split()
         rep = mn[0] if len(mn) > 1 else ''
-        base, s = mn[-1][:-1], {'b': 1, 'w': 2, 'd': 4}[mn[-1][-1]]
-        step = f'(c->df ? -{s} : {s})'
-        acc = self.fake({1: 'al', 2: 'ax', 4: 'eax'}[s])
-        if base == 'movs': body = f'ST{8 * s}(M, edi, LD{8 * s}(M, esi)); esi += {step}; edi += {step};'
-        elif base == 'stos': body = f'ST{8 * s}(M, edi, ({CT[s]})eax); edi += {step};'
-        elif base == 'lods': body = self.wr(acc, f'LD{8 * s}(M, esi)') + f' esi += {step};'
-        elif base == 'cmps': body = f'{{ uint32_t a = LD{8 * s}(M, esi), b = LD{8 * s}(M, edi); {self.setf("F_SUB", s, "a - b", "a", "b")} }} esi += {step}; edi += {step};'
-        elif base == 'scas': body = f'{{ uint32_t a = eax & {MASK[s]}, b = LD{8 * s}(M, edi); {self.setf("F_SUB", s, "a - b", "a", "b")} }} edi += {step};'
+        base, s = mn[-1][:-1], {'b': 1, 'w': 2, 'd': 4, 'q': 8}[mn[-1][-1]]
+        SI, DI, CX, T = self.SI, self.DI, self.CX, self.T
+        step = f'(c->df ? -({T}){s} : ({T}){s})'
+        acc = self.acc(s)
+        L, S = f'LD{8 * s}', f'ST{8 * s}'
+        if base == 'movs': body = f'{S}(M, {DI}, {L}(M, {SI})); {SI} += {step}; {DI} += {step};'
+        elif base == 'stos': body = f'{S}(M, {DI}, ({CT[s]}){self.AX}); {DI} += {step};'
+        elif base == 'lods': body = self.wr(acc, f'{L}(M, {SI})') + f' {SI} += {step};'
+        elif base == 'cmps': body = f'{{ {T} a = {L}(M, {SI}), b = {L}(M, {DI}); {self.setf("F_SUB", s, "a - b", "a", "b")} }} {SI} += {step}; {DI} += {step};'
+        elif base == 'scas': body = f'{{ {T} a = {self.rd(acc)}, b = {L}(M, {DI}); {self.setf("F_SUB", s, "a - b", "a", "b")} }} {DI} += {step};'
         else: return None
         if not rep:
             return [body]
         if base == 'stos' and s == 1:      # the common memset: one native call, same result
-            return ['if (ecx && !c->df) { memset(MEM(edi), (int)(eax & 0xff), ecx); edi += ecx; ecx = 0; }',
-                    f'while (ecx) {{ {body} ecx--; }}']
-        if base == 'movs' and s in (1, 4):  # the common memcpy: forward copies that do not overlap the source ahead
-            n = 'ecx' if s == 1 else 'ecx * 4u'
-            return [f'if (ecx && !c->df && (edi - esi >= {n})) {{ memmove(MEM(edi), MEM(esi), {n}); esi += {n}; edi += {n}; ecx = 0; }}',
-                    f'while (ecx) {{ {body} ecx--; }}']
+            return [f'if ({CX} && !c->df) {{ memset(MEM({DI}), (int)({self.AX} & 0xff), {CX}); {DI} += {CX}; {CX} = 0; }}',
+                    f'while ({CX}) {{ {body} {CX}--; }}']
+        if base == 'movs' and s in (1, 4, 8):  # the common memcpy: forward copies that do not overlap the source ahead
+            n = CX if s == 1 else f'{CX} * {s}u'
+            return [f'if ({CX} && !c->df && ({DI} - {SI} >= {n})) {{ memmove(MEM({DI}), MEM({SI}), {n}); {SI} += {n}; {DI} += {n}; {CX} = 0; }}',
+                    f'while ({CX}) {{ {body} {CX}--; }}']
         if base in ('cmps', 'scas'):
             stop = '!f_zf(fop, fres)' if rep in ('rep', 'repe', 'repz') else 'f_zf(fop, fres)'
-            return [f'while (ecx) {{ {body} ecx--; if ({stop}) break; }}']
-        return [f'while (ecx) {{ {body} ecx--; }}']
+            return [f'while ({CX}) {{ {body} {CX}--; if ({stop}) break; }}']
+        return [f'while ({CX}) {{ {body} {CX}--; }}']
+
 
     # ---------- x87 ----------
     def fsrc(self, op):
@@ -683,7 +816,7 @@ class Lifter:
     def i_fnstsw(self, i, o):
         if o and o[0].type == X.X86_OP_MEM:
             return [f'ST16(M, {self.ea(o[0])}, fsw_read(c));']
-        return ['eax = (eax & 0xffff0000u) | fsw_read(c);']
+        return [self.wr(Reg('ax', 2), 'fsw_read(c)')]
     i_fstsw = i_fnstsw
 
     def i_fnstcw(self, i, o): return [f'ST16(M, {self.ea(o[0])}, c->fcw);']
@@ -704,10 +837,10 @@ class Lifter:
         # the 28-byte protected-mode environment: control, status, tag words (each in a dword), pointers zero
         a = self.ea(o[0])
         if save:
-            return [f'{{ uint32_t ea = {a}; uint32_t tw = 0; for (int k = 0; k < 8; k++) tw |= (c->ftag[k] ? 3u : 0u) << (2 * k);',
+            return [f'{{ {self.A} ea = {a}; uint32_t tw = 0; for (int k = 0; k < 8; k++) tw |= (c->ftag[k] ? 3u : 0u) << (2 * k);',
                     'ST32(M, ea, c->fcw | 0xffff0000u); ST32(M, ea + 4, fsw_read(c) | 0xffff0000u); ST32(M, ea + 8, tw | 0xffff0000u);',
                     'for (int k = 12; k < 28; k += 4) ST32(M, ea + k, 0); }']
-        return [f'{{ uint32_t ea = {a}; c->fcw = LD16(M, ea); uint16_t sw = LD16(M, ea + 4); c->fsw = sw & 0xc7ffu; c->top = (sw >> 11) & 7;',
+        return [f'{{ {self.A} ea = {a}; c->fcw = LD16(M, ea); uint16_t sw = LD16(M, ea + 4); c->fsw = sw & 0xc7ffu; c->top = (sw >> 11) & 7;',
                 'uint16_t tw = LD16(M, ea + 8); for (int k = 0; k < 8; k++) c->ftag[k] = ((tw >> (2 * k)) & 3) == 3; }']
 
     def i_fnstenv(self, i, o): return self.fenv(i, o, True)
@@ -716,13 +849,13 @@ class Lifter:
 
     def i_fnsave(self, i, o):
         a = self.ea(o[0])
-        return self.fenv(i, o, True) + [f'{{ uint32_t ea = {a} + 28; for (int k = 0; k < 8; k++) f80_store(MEM(ea + 10 * k), ST(k)); }}',
+        return self.fenv(i, o, True) + [f'{{ {self.A} ea = {a} + 28; for (int k = 0; k < 8; k++) f80_store(MEM(ea + 10 * k), ST(k)); }}',
                                         'c->fcw = 0x37f; c->fsw = 0; c->top = 0; memset(c->ftag, 1, 8);']
     i_fsave = i_fnsave
 
     def i_frstor(self, i, o):
         a = self.ea(o[0])
-        return self.fenv(i, o, False) + [f'{{ uint32_t ea = {a} + 28; for (int k = 0; k < 8; k++) ST(k) = f80_load(MEM(ea + 10 * k)); }}']
+        return self.fenv(i, o, False) + [f'{{ {self.A} ea = {a} + 28; for (int k = 0; k < 8; k++) ST(k) = f80_load(MEM(ea + 10 * k)); }}']
 
     # ---------- SSE ----------
     def xsrc(self, op, size=16):
@@ -771,6 +904,10 @@ class Lifter:
         return self.string(i, o)
 
     def i_movd(self, i, o):
+        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('xmm') and o[1].size == 8:
+            return [f'{{ xmm_t v = {{0}}; v.q[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']
+        if o[1].type == X.X86_OP_REG and self.reg(o[1].reg).startswith('xmm') and o[0].size == 8:
+            return [self.wr(o[0], f'{self.xr(o[1])}.q[0]')]
         if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('xmm'):
             return [f'{{ xmm_t v = {{0}}; v.d[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']
         if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('mm') or o[1].type == X.X86_OP_REG and self.reg(o[1].reg).startswith('mm'):
@@ -780,6 +917,8 @@ class Lifter:
     def i_movq(self, i, o):
         if any(op.type == X.X86_OP_REG and self.reg(op.reg).startswith('mm') for op in o):
             return None
+        if self.isgpr(o[0]) or self.isgpr(o[1]):
+            return self.i_movd(i, o)           # movq between a 64-bit register and an xmm register
         if o[0].type == X.X86_OP_MEM:
             return [f'ST64(M, {self.ea(o[0])}, {self.xr(o[1])}.q[0]);']
         pre, s = self.xsrc(o[1], 8)
@@ -851,8 +990,8 @@ class Lifter:
         return ['{'] + pre + [f'xmm_t d_ = {d}; for (int k = 0; k < {n}; k++) d_.{w}[k] = sse_cmp({pred}, {d}.{f}[k], {s}.{f}[k]) ? {ones} : 0; {d} = d_; }}']
 
     # conversions
-    def i_cvtsi2ss(self, i, o): return [f'{self.xr(o[0])}.f[0] = (float)(int32_t){self.rd(o[1])};']
-    def i_cvtsi2sd(self, i, o): return [f'{self.xr(o[0])}.g[0] = (double)(int32_t){self.rd(o[1])};']
+    def i_cvtsi2ss(self, i, o): return [f'{self.xr(o[0])}.f[0] = (float)({ST[o[1].size]}){self.rd(o[1])};']
+    def i_cvtsi2sd(self, i, o): return [f'{self.xr(o[0])}.g[0] = (double)({ST[o[1].size]}){self.rd(o[1])};']
     def i_cvtss2sd(self, i, o):
         pre, s = self.xsrc(o[1], 4)
         return ['{'] + pre + [f'{self.xr(o[0])}.g[0] = (double){s}.f[0]; }}']
@@ -861,7 +1000,7 @@ class Lifter:
         return ['{'] + pre + [f'{self.xr(o[0])}.f[0] = (float){s}.g[0]; }}']
     def cvt2si(self, o, dbl, tr):
         pre, s = self.xsrc(o[1], 8 if dbl else 4)
-        return ['{'] + pre + [self.wr(o[0], f'cvt_i32({s}.{"g" if dbl else "f"}[0], {int(tr)}, c->mxcsr)'), '}']
+        return ['{'] + pre + [self.wr(o[0], f'cvt_i{64 if o[0].size == 8 else 32}({s}.{"g" if dbl else "f"}[0], {int(tr)}, c->mxcsr)'), '}']
     def i_cvtss2si(self, i, o): return self.cvt2si(o, False, False)
     def i_cvttss2si(self, i, o): return self.cvt2si(o, False, True)
     def i_cvtsd2si(self, i, o): return self.cvt2si(o, True, False)
@@ -978,54 +1117,60 @@ class Lifter:
         return [self.wr(o[0], f'{self.xr(o[1])}.w[{o[2].imm & 7}]')]
 
     # ---------- emission ----------
+
+    # ---------- output ----------
     def emit(self, prefix, outdir, shard_blocks=4000):
         self.prefix = prefix
         pe, ins = self.pe, self.rw.insns
         self.blocks = self.leaders()
         order = sorted(self.blocks)
         os.makedirs(outdir, exist_ok=True)
-        hdr = os.path.join(outdir, f'{prefix}.h')
-        with open(hdr, 'w') as f:
-            f.write('/* generated by pe2mac/lift_a64.py - do not edit */\n#pragma once\n#include "x86cpu.h"\n')
+        gen = '/* generated by pe2mac/lift_a64.py - do not edit */\n'
+        g64 = '#define GUEST64 1\n' if self.bits == 64 else ''
+        with open(os.path.join(outdir, f'{prefix}.h'), 'w') as f:
+            f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n')
             for r in order:
                 f.write(f'__attribute__((visibility("hidden"))) void {self.B(r)}(cpu_t *c);\n')
-        files, nblk = [], 0
+        files = []
         for k in range(0, len(order), shard_blocks):
             path = os.path.join(outdir, f'{prefix}_{k // shard_blocks:03d}.c')
             files.append(path)
             with open(path, 'w') as f:
-                f.write(f'/* generated by pe2mac/lift_a64.py - do not edit */\n#include "{prefix}.h"\n')
+                f.write(gen + f'#include "{prefix}.h"\n')
                 for r in order[k:k + shard_blocks]:
                     f.write(self.block(r))
-                    nblk += 1
         # the block map: every block start, sorted by guest address
         with open(os.path.join(outdir, f'{prefix}_map.c'), 'w') as f:
-            f.write(f'/* generated by pe2mac/lift_a64.py - do not edit */\n#include "{prefix}.h"\n'
-                    '#include "pe2.h"\n')
-            f.write(f'static const pe2_entry map[] = {{\n')
-            for r in order:
-                f.write(f'    {{{r + pe.base:#x}u, 0, (uint64_t)(uintptr_t){self.B(r)}}},\n')
-            f.write('};\n')
-            f.write(f'const pe2_moddesc {prefix}_mod = {{{pe.base:#x}u, {len(order)}u, map, 0, 0}};\n')
-        self.stats = dict(blocks=len(order), instructions=len(ins), shards=len(files))
+            if self.bits == 32:
+                f.write(gen + f'#include "{prefix}.h"\n#include "pe2.h"\nstatic const pe2_entry map[] = {{\n')
+                for r in order:
+                    f.write(f'    {{{r + pe.base:#x}u, 0, (uint64_t)(uintptr_t){self.B(r)}}},\n')
+                f.write(f'}};\nconst pe2_moddesc {prefix}_mod = {{{pe.base:#x}u, {len(order)}u, map, 0, 0}};\n')
+            else:
+                f.write(gen + f'#include "{prefix}.h"\nstatic const a64_entry64 map[] = {{\n')
+                for r in order:
+                    f.write(f'    {{{r + pe.base:#x}ull, {self.B(r)}}},\n')
+                f.write(f'}};\nconst a64_mod64 {prefix}_mod = {{{pe.base:#x}ull, {len(order)}u, map}};\n')
+        files.append(os.path.join(outdir, f'{prefix}_map.c'))
+        self.stats = dict(blocks=len(order), instructions=len(ins), shards=len(files) - 1)
         return files
 
     def block(self, start):
         ins = self.rw.insns
-        out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + LOAD]
+        out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD]
         rva = start
         while True:
             i = ins[rva]
             out.append(f'    /* {i.address:08x} {i.mnemonic} {i.op_str} */')
+            stop = [self.SYNC, f'a64_unimpl(c, {hx64(i.address)}, "{i.mnemonic} {i.op_str}");']
             try:
                 lines, ends = self.insn(rva, i)
             except Unlifted as e:
-                key = str(e)
-                self.unimpl[key].append(i.address)
-                lines, ends = [SYNC, f'a64_unimpl(c, {hx(i.address)}, "{i.mnemonic} {i.op_str}");'], True
+                self.unimpl[str(e)].append(i.address)
+                lines, ends = stop, True
             except (KeyError, IndexError, AttributeError, ValueError) as e:
                 self.unimpl[f'{i.mnemonic}:{type(e).__name__}'].append(i.address)
-                lines, ends = [SYNC, f'a64_unimpl(c, {hx(i.address)}, "{i.mnemonic} {i.op_str}");'], True
+                lines, ends = stop, True
             out += ['    ' + ln for ln in lines]
             if ends:
                 break
@@ -1038,7 +1183,90 @@ class Lifter:
         return '\n'.join(out) + '\n'
 
 
-STRING_OPS = {f'{p}{b}{s}' for p in ('', 'rep ', 'repe ', 'repne ') for b in ('movs', 'stos', 'lods', 'cmps', 'scas') for s in 'bwd'}
+class Disc64:
+    """Code discovery for a 64-bit PE: the function table (.pdata) gives every function that has unwind data, and its
+    whole range is decoded (switch case blocks included, which no recursive descent reaches); the entry point, the
+    exports, relocated pointers into code (vtables, callbacks) and RIP-relative addresses of code (lea rcx, [func])
+    are followed by recursive descent, which finds leaf functions that have no .pdata entry."""
+
+    def __init__(self, path):
+        from pe2mac.pe64 import PE64
+        self.pe = pe = PE64(path)
+        if not pe.is64:
+            raise SystemExit(f'{path}: not a 64-bit program')
+        self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+        self.cs.detail = True
+        self.insns, self.entries, self.problems = {}, set(), defaultdict(list)
+        self.import_targets = ()
+        self.code = [(va, va + sz) for _, va, sz, _, _, ch in pe.secs if ch & 0x20000000]
+
+    def in_code(self, rva):
+        return any(a <= rva < b for a, b in self.code)
+
+    def u32(self, r): return struct.unpack_from('<I', self.pe.img, r)[0]
+
+    def decode(self, start, end=None):
+        """recursive descent from start; with end, a linear sweep of [start, end) as well"""
+        work, img, base = [start], self.pe.img, self.pe.base
+        while work:
+            rva = work.pop()
+            while self.in_code(rva) and rva not in self.insns and (end is None or rva < end):
+                try:
+                    i = next(self.cs.disasm(bytes(img[rva:rva + 16]), rva + base, 1))
+                except StopIteration:
+                    self.problems['undecodable'].append(rva)
+                    break
+                self.insns[rva] = Slim(i, self.cs)
+                m = flow_mn(i.mnemonic)
+                if m in JCC or m in LOOPS or m in ('jmp', 'call', 'jrcxz', 'jecxz'):
+                    op = i.operands[0]
+                    if op.type == X.X86_OP_IMM:
+                        t = op.imm - base
+                        work.append(t)
+                        if m == 'call': self.entries.add(t)
+                    elif op.type == X.X86_OP_MEM and op.mem.base == X.X86_REG_RIP and m == 'jmp':
+                        pass            # an import thunk: jmp [rip + iat slot]
+                for op in i.operands:   # lea rcx, [rip + func]: a callback or a thread start
+                    if op.type == X.X86_OP_MEM and op.mem.base == X.X86_REG_RIP and i.mnemonic == 'lea':
+                        t = i.address + i.size + op.mem.disp - base
+                        if self.in_code(t): work.append(t); self.entries.add(t)
+                if end is None and m in ('ret', 'jmp', 'int3', 'ud2', 'hlt'):
+                    break
+                rva += i.size
+            end = None                  # the linear sweep covers the first range only
+
+    def discover(self):
+        pe = self.pe
+        seeds = [pe.entry]
+        er, _ = pe.dirs[0]
+        if er:      # exports
+            n, afn = struct.unpack_from('<I', pe.img, er + 20)[0], struct.unpack_from('<I', pe.img, er + 28)[0]
+            seeds += [self.u32(afn + 4 * k) for k in range(n) if self.in_code(self.u32(afn + 4 * k))]
+        pr, psz = pe.dirs[3]
+        funcs = [struct.unpack_from('<III', pe.img, pr + 12 * k)[:2] for k in range(psz // 12)] if pr else []
+        rr, rsz = pe.dirs[5]
+        p, relocs = rr, []
+        while rr and p < rr + rsz:
+            page, bsz = struct.unpack_from('<II', pe.img, p)
+            if bsz < 8: break
+            for k in range((bsz - 8) // 2):
+                e = struct.unpack_from('<H', pe.img, p + 8 + 2 * k)[0]
+                if e >> 12 == 10: relocs.append(page + (e & 0xfff))
+            p += bsz
+        for r in relocs:
+            t = struct.unpack_from('<Q', pe.img, r)[0] - pe.base
+            if self.in_code(t): seeds.append(t)
+        self.entries.update(seeds)
+        self.entries.update(b for b, _ in funcs)
+        for b, e in funcs:
+            self.decode(b, e)
+        for s in seeds:
+            self.decode(s)
+        # an int3 run between functions is padding the sweep decoded; it is still lifted (it traps if reached)
+        self.stats = dict(functions=len(funcs), relocs=len(relocs))
+
+
+STRING_OPS = {f'{p}{b}{s}' for p in ('', 'rep ', 'repe ', 'repne ') for b in ('movs', 'stos', 'lods', 'cmps', 'scas') for s in 'bwdq'}
 STRING_OPS = {s.replace(' ', '_') for s in STRING_OPS}
 FCMOV = {'fcmovb': 2, 'fcmove': 4, 'fcmovbe': 6, 'fcmovu': 10, 'fcmovnb': 3, 'fcmovne': 5, 'fcmovnbe': 7, 'fcmovnu': 11}
 X87_ARITH = {'fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr'}
@@ -1081,13 +1309,23 @@ def _arith():
 _arith()
 
 
+
+
 def lift(path, prefix, outdir, base=None):
-    pe = PE(path, base)
-    rw = Rewriter(pe, prefix)
-    rw.discover()
-    lf = Lifter(rw)
+    with open(path, 'rb') as f:
+        b = f.read(4096)
+    pe_off = struct.unpack_from('<I', b, 0x3c)[0] if b[:2] == b'MZ' else 0
+    is64 = pe_off and struct.unpack_from('<H', b, pe_off + 24)[0] == 0x20b
+    if is64:
+        rw = Disc64(path)
+        rw.discover()
+        lf = Lifter(rw, 64)
+    else:
+        rw = Rewriter(PE(path, base), prefix)
+        rw.discover()
+        lf = Lifter(rw, 32)
     files = lf.emit(prefix, outdir)
-    return pe, rw, lf, files
+    return rw.pe, rw, lf, files
 
 
 def main():
@@ -1099,7 +1337,7 @@ def main():
     ap.add_argument('--base', type=lambda v: int(v, 0))
     a = ap.parse_args()
     pe, rw, lf, files = lift(a.pe, a.prefix, a.outdir, a.base)
-    print(f'{a.pe}: base {pe.base:#x}', ' '.join(f'{k}={v}' for k, v in {**rw.stats, **lf.stats}.items()))
+    print(f'{a.pe}: {lf.bits}-bit, base {pe.base:#x}', ' '.join(f'{k}={v}' for k, v in {**rw.stats, **lf.stats}.items()))
     bad = 0
     for k, v in sorted(rw.problems.items()):
         print(f'  PROBLEM {k}: {len(v)} e.g. ' + ' '.join(f'{x + pe.base:#x}' for x in v[:6]))
