@@ -121,6 +121,37 @@ static uint32_t code_at(uint32_t orig) {
     return 0;
 }
 static uint64_t g_text_lo, g_text_hi;
+/* Modules whose machine code the program reads (it walks a function's bytes to find a call inside, then hooks it).
+   Their code pointers in data (vtables) stay the program's own addresses, so what it reads is the real code; calls
+   through them take the slower original-address path. Learned at run time into learn/code-read.txt. */
+static int keep_code_ptrs(const char *name) {
+    static char list[4096]; static int loaded;
+    if (!loaded) {
+        loaded = 1; char fn[1100]; snprintf(fn, sizeof fn, "%s/learn/code-read.txt", pe2_root ? pe2_root : ".");
+        FILE *f = fopen(fn, "r"); if (f) { size_t n = fread(list, 1, sizeof list - 1, f); list[n] = 0; fclose(f); }
+    }
+    for (const char *l = list; *l; ) {
+        size_t n = strcspn(l, "\n"); if (n == strlen(name) && !strncasecmp(l, name, n)) return 1;
+        l += n; if (*l) l++;
+    }
+    return 0;
+}
+/* the module whose rewritten code holds host address h */
+const char *pe2_code_module(uint64_t h) {
+    for (const pe2_modreg *r = pe2_modules; r->name; r++) {
+        uint64_t lo = ~0ull, hi = 0;
+        for (uint32_t k = 0; k < r->desc->count; k++) { uint64_t v = r->desc->map[k].neu; if (v < lo) lo = v; if (v > hi) hi = v; }
+        if (r->desc->count && h >= lo && h < hi + 0x10000) return r->name;
+    }
+    return 0;
+}
+int pe2_learn_code_read(const char *name) {
+    if (keep_code_ptrs(name)) return 0;
+    char fn[1100]; snprintf(fn, sizeof fn, "%s/learn", pe2_root ? pe2_root : "."); mkdir(fn, 0755);
+    strlcat(fn, "/code-read.txt", sizeof fn);
+    FILE *f = fopen(fn, "a"); if (!f) return 0;
+    fprintf(f, "%s\n", name); fclose(f); return 1;
+}
 const char *pe2_module_rel(const char *name) {
     static char out[64][300]; static int k;
     for (const pe2_modreg *r = pe2_modules; r->name; r++) if (!strcasecmp(r->name, name) && r->rel) {
@@ -347,7 +378,7 @@ static uint32_t load_module(const char *name) {
         }
         memcpy(img + opt + 28, &base, 4);
     }
-    for (uint64_t i = 0; i < r->desc->nfix; i++) { uint32_t v = (uint32_t)r->desc->fix[i].neu; memcpy(P(r->desc->fix[i].orig), &v, 4); }
+    if (!keep_code_ptrs(r->name)) for (uint64_t i = 0; i < r->desc->nfix; i++) { uint32_t v = (uint32_t)r->desc->fix[i].neu; memcpy(P(r->desc->fix[i].orig), &v, 4); }
     module *m = &g_mods[g_nmods++];
     snprintf(m->name, sizeof m->name, "%s", r->name);
     m->base = base; m->size = size; m->entry_rva = rd32(img + opt + 16); m->is_dll = (chars & 0x2000) != 0;

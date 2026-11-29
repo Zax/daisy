@@ -5,6 +5,7 @@
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <mach-o/dyld.h>
+#include <crt_externs.h>
 #include <mach-o/getsect.h>
 #include <poll.h>
 #include <pthread.h>
@@ -105,6 +106,17 @@ NATIVE(kernel32, VirtualProtect, 4) {
         pthread_mutex_lock(&g_cpl);
         int i; for (i = 0; i < 16 && !(g_cp[i].saved && g_cp[i].addr == addr && g_cp[i].len == len); i++) ;
         if (wr && i == 16) {
+            /* the patch was computed from rewritten bytes, so it and every address the program derived from them
+               are wrong: record the module, so its code pointers stay the program's own, and start again */
+            extern const char *pe2_code_module(uint64_t); extern int pe2_learn_code_read(const char *);
+            const char *mod = pe2_code_module(addr); const char *rs = getenv("PE2_CODE_READ_RESTARTS");
+            if (mod && (!rs || atoi(rs) < 8) && pe2_learn_code_read(mod)) {
+                char n[8]; snprintf(n, sizeof n, "%d", rs ? atoi(rs) + 1 : 1); setenv("PE2_CODE_READ_RESTARTS", n, 1);
+                char exe[4096]; uint32_t el = sizeof exe;
+                fprintf(stderr, "pe2: the program reads the machine code of %s; restarting with that module's code pointers left as the program's own\n", mod);
+                fflush(0);
+                if (!_NSGetExecutablePath(exe, &el)) execv(exe, *_NSGetArgv());
+            }
             for (i = 0; i < 16 && g_cp[i].saved; i++) ;
             if (i < 16 && (g_cp[i].saved = malloc(len))) {
                 memcpy(g_cp[i].saved, (void *)(uintptr_t)addr, len); g_cp[i].addr = addr; g_cp[i].len = len;
