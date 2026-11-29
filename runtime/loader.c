@@ -530,11 +530,15 @@ static uint32_t thunk_target(uint32_t a, uint32_t *ecx, uint32_t *this_arg) {
 /* the rewritten code for an original address the program branches to indirectly (see glue.s fixtarget) */
 static uint32_t thunk_target(uint32_t a, uint32_t *ecx, uint32_t *this_arg);
 typedef struct { uint64_t target, ecx; } fixres;   /* ecx: bit 32 set = load the low half into ecx */
+uint64_t pe2_fixcache[65536] __attribute__((aligned(64)));
 fixres pe2_fix_target(uint32_t orig, uint64_t from) {
     uint32_t ecx = 0, self = 0, t = thunk_target(orig, &ecx, &self);
     if (t && !self && ecx) { if (!(t >= g_text_lo && t < g_text_hi)) t = code_at(t); if (t) return (fixres){t, (1ull << 32) | ecx}; }
     uint32_t neu = code_at(orig);
     if (!neu) { fprintf(stderr, "pe2: indirect branch to %#x (from %#llx), which has no rewritten code\n", orig, (unsigned long long)from); fflush(stderr); _exit(73); }
+    /* entry points never move, so the answer is cached for glue.s (one aligned 64-bit store: safe across threads);
+       window-procedure thunks above are not cached, their memory can be reused for another window */
+    pe2_fixcache[(orig >> 2) & 0xffff] = (uint64_t)orig << 32 | neu;
     return (fixres){neu, 0};
 }
 uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n) {

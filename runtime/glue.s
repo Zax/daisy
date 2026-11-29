@@ -132,6 +132,33 @@ _pe2_bridge:
 .macro fixtarget name, reg, other
 .globl \name
 \name:
+    # a cache of original address -> rewritten code (loader.c fills it): programs that keep their code pointers
+    # original take this path on every virtual call, and the full lookup below costs hundreds of cycles
+    pushfq
+    push rax
+    push rcx
+    push rdx
+    mov ecx, \reg\()d
+    mov eax, ecx
+    shr eax, 2
+    movzx eax, ax
+    lea rdx, [rip + _pe2_fixcache]
+    mov rdx, qword ptr [rdx + rax * 8]
+    mov rax, rdx
+    shr rax, 32
+    cmp eax, ecx
+    jne 2f
+    mov \reg\()d, edx
+    pop rdx
+    pop rcx
+    pop rax
+    popfq
+    ret
+2:
+    pop rdx
+    pop rcx
+    pop rax
+    popfq
     pushfq
     push rax
     push rcx
