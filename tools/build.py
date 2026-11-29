@@ -211,6 +211,10 @@ def main():
         done = 0; tot = sum(os.path.getsize(j[0]) for j in jobs)
         for j, r in zip(jobs, ex.map(one, jobs)):
             print(r); done += os.path.getsize(j[0]); print('@P rewrite %.4f' % (done / tot), flush=True)
+    # a rewrite the system killed among the parallel ones (Reactive Drop's 12 MB client.dll died with no message
+    # beside nine others, and rewrote alone in 69 s) gets one more try by itself before it counts as failed
+    for j in [j for j in jobs if not os.path.exists(j[3] + '.o')]:
+        print('retrying alone:', os.path.basename(j[0]), flush=True); print(one(j), flush=True)
     bad = [j for j in jobs if not os.path.exists(j[3] + '.o')]
     if any(j[1] not in optional for j in bad): raise SystemExit('a needed module was not rewritten: ' + ' '.join(os.path.basename(j[0]) for j in bad if j[1] not in optional))
     for j in bad: print('left out (did not rewrite):', os.path.basename(j[0]))
