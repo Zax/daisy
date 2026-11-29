@@ -775,6 +775,9 @@ NATIVE(advapi32, CryptAcquireContextA, 5) { *(uint32_t *)P(a[0]) = 0x00c0ffee; r
 NATIVE(advapi32, CryptAcquireContextW, 5) { *(uint32_t *)P(a[0]) = 0x00c0ffee; return 1; }
 NATIVE(advapi32, CryptReleaseContext, 2) { return 1; }
 NATIVE(advapi32, CryptGenRandom, 3) { arc4random_buf(P(a[2]), a[1]); return 1; }
+/* RtlGenRandom, what the C runtime's rand_s calls; without it rand_s fails and the runtime aborts (Reactive Drop's
+   server.dll stopped with exit code 3 right after its device came up) */
+NATIVE(advapi32, SystemFunction036, 2) { arc4random_buf(P(a[0]), a[1]); return 1; }
 /* COM classes by name are not registered; drag and drop never starts here */
 NATIVE(ole32, CLSIDFromProgID, 2) { return 0x800401f3u; }   /* CO_E_CLASSSTRING */
 NATIVE(ole32, DoDragDrop, 4) { if (a[3]) *(uint32_t *)P(a[3]) = 0; return 0x00040101u; }   /* DRAGDROP_S_CANCEL */
