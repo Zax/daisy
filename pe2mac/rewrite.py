@@ -1,3 +1,4 @@
+import os
 """Rewrite a 32-bit x86 PE (Windows) module into x86-64 assembly for macOS, ahead of time.
 
 The model: the original image is mapped at its own base (below 4 GB) and stays the data the program sees. Its code is
@@ -430,6 +431,9 @@ class Rewriter:
     def keep_original(self, t):
         """an address that stays the original one wherever the program holds it (code immediates and data alike, so
         comparisons between the two still match): exception handlers read at +5, constants and tables that are data"""
+        # DAISY_ORIGINAL_CODE_PTRS=1: the program reads its own machine code through the addresses it holds (learned at
+        # run time, learn/code-read.txt "*"), so every code address it holds stays the original one
+        if os.environ.get('DAISY_ORIGINAL_CODE_PTRS') == '1': return True
         return t in self.seh or t in self.data_targets or self.pe.is_string_literal(t)
 
     def is_vmt(self, r):

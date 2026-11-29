@@ -302,6 +302,8 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     # a Clickteam Fusion game's runtime and extensions are packed inside its program: out first, so they are rewritten too
     "$PY" -I -B "$K/kit/tools/clickteam.py" "$B/data/$exe" "$B/data" >> "$B/build.log" 2>&1
     echo "PROGRESS 20"; echo "STAGE Rewriting $exe"
+    # a program that reads its own code (learned when it ran) is rewritten keeping every code address original
+    grep -qx "\*" "$D/learn/code-read.txt" 2>/dev/null && export DAISY_ORIGINAL_CODE_PTRS=1
     MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'

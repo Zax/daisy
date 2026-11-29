@@ -37,7 +37,7 @@ def one(job):
     path, pfx, base, out = job
     s = out + '.s'
     rw = os.path.join(HERE, 'pe2mac', 'rewrite.py')
-    if os.path.exists(out + '.o') and os.path.exists(out + '.base') and open(out + '.base').read() == hex(base) \
+    if os.path.exists(out + '.o') and os.path.exists(out + '.base') and open(out + '.base').read() == hex(base) + os.environ.get('DAISY_ORIGINAL_CODE_PTRS', '') \
             and os.path.getmtime(out + '.o') > max(os.path.getmtime(rw), os.path.getmtime(path)):
         return f'{os.path.basename(path)}: up to date'
     r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'pe2mac', 'rewrite.py'), path, pfx, s, '--base', hex(base)],
@@ -49,7 +49,7 @@ def one(job):
     if c.returncode:
         if os.path.exists(out + '.o'): os.remove(out + '.o')
         return f'ASSEMBLE FAILED {path}\n{c.stderr[:3000]}'
-    open(out + '.base', 'w').write(hex(base))
+    open(out + '.base', 'w').write(hex(base) + os.environ.get('DAISY_ORIGINAL_CODE_PTRS', ''))
     return r.stdout.strip()
 
 def auto_modules(gamedir, exe):
