@@ -89,6 +89,39 @@ def fix_sse_size(m, text):
     return text
 
 
+def clr_native_entry(pe):
+    """The RVA of the native start function of a mixed .NET and C++ program, or None. Its PE entry point only jumps to
+    mscoree's _CorExeMain, which on Windows starts the .NET runtime, which then calls the native method the .NET header's
+    entry token names (MethodDef table, implementation flags native)."""
+    r, n = pe.dirs[14] if len(pe.dirs) > 14 else (0, 0)
+    if not r or n < 72 or pe.off(r) is None: return None
+    b = pe.b; h = pe.off(r)
+    md_rva, flags, ep = struct.unpack_from('<I', b, h + 8)[0], struct.unpack_from('<I', b, h + 16)[0], struct.unpack_from('<I', b, h + 20)[0]
+    if flags & 0x10: return ep                       # COMIMAGE_FLAGS_NATIVE_ENTRYPOINT: the token is the RVA itself
+    if ep >> 24 != 6 or pe.off(md_rva) is None: return None
+    m = pe.off(md_rva)
+    if b[m:m + 4] != b'BSJB': return None
+    p = m + 16 + struct.unpack_from('<I', b, m + 12)[0] + 2
+    ns = struct.unpack_from('<H', b, p)[0]; p += 2; tab = None
+    for _ in range(ns):
+        o = struct.unpack_from('<I', b, p)[0]; p += 8
+        e = b.index(b'\0', p); nm = b[p:e]; p = (e + 4) & ~3
+        if nm in (b'#~', b'#-'): tab = m + o
+    if tab is None: return None
+    hs = b[tab + 6]; valid = struct.unpack_from('<Q', b, tab + 8)[0]; q = tab + 24; rows = {}
+    for i in range(64):
+        if valid >> i & 1: rows[i] = struct.unpack_from('<I', b, q)[0]; q += 4
+    S, G, B = (4 if hs & 1 else 2), (4 if hs & 2 else 2), (4 if hs & 4 else 2)
+    ix = lambda t: 4 if rows.get(t, 0) > 0xffff else 2
+    cx = lambda ts, bits: 4 if max(rows.get(t, 0) for t in ts) >= 1 << (16 - bits) else 2
+    size = {0: 2 + S + 3 * G, 1: cx((0, 26, 35, 1), 2) + 2 * S, 2: 4 + 2 * S + cx((2, 1, 27), 2) + ix(4) + ix(6),
+            3: ix(4), 4: 2 + S + B, 5: ix(6)}
+    for t in range(6): q += size[t] * rows.get(t, 0)
+    k = (ep & 0xffffff) - 1
+    if not 0 <= k < rows.get(6, 0): return None
+    rva, impl = struct.unpack_from('<IH', b, q + k * (8 + S + B + ix(8)))
+    return rva if rva and impl & 3 == 1 else None    # code type native
+
 class PE:
     def __init__(self, path, newbase=None):
         self.path = path
@@ -114,6 +147,9 @@ class PE:
             self.sections.append((name, va, vsize, rsize, rptr, chars))
         self.relocs = self._relocs()
         self.exports = self._exports()
+        # a mixed .NET and C++ program enters through mscoree; its native start code is named by the .NET header
+        e = clr_native_entry(self)
+        if e: self.entry_rva = e
         self.orig_base = self.base
         if newbase is not None and newbase != self.base:
             # rebase now, so every address the disassembler prints is already the final one

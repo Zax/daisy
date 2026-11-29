@@ -229,8 +229,11 @@ def main():
         b = open(path, 'rb').read(4096); pe = struct.unpack_from('<I', b, 0x3c)[0]
         size = struct.unpack_from('<I', b, pe + 24 + 56)[0]
         if name == exe:
-            mb = struct.unpack_from('<I', b, pe + 24 + 28)[0]
+            mb = struct.unpack_from('<I', b, pe + 24 + 28)[0]; exe_lo, exe_hi = mb, mb + size
         else:
+            # libraries go one after another but never inside the program's own range: a 25 MB program at 0x400000
+            # reaches past 0x01000000, and a library placed there was overwritten by the program's tables
+            if base < exe_hi and base + size > exe_lo: base = (exe_hi + 0xffff) & ~0xffff
             mb = base; base = (base + size + 0xffff) & ~0xffff
         jobs.append((path, prefix(name), mb, os.path.join(outdir, prefix(name))))
         regs.append((os.path.basename(path), prefix(name), size, os.path.relpath(path, gamedir).replace(os.sep, '/')))

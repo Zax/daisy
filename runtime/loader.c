@@ -46,6 +46,41 @@ static pthread_mutex_t g_ldr = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t rd32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint16_t rd16(const void *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 
+/* A mixed .NET and C++ program's PE entry point only jumps to mscoree's _CorExeMain (the .NET runtime), which calls
+   the native method the .NET header's entry token names. Returns that method's RVA, or 0. pe2mac/rewrite.py
+   clr_native_entry decodes the same function as the entry. */
+static uint32_t clr_native_entry(const uint8_t *img, uint32_t opt) {
+    uint32_t r = rd32(img + opt + 96 + 14 * 8), n = rd32(img + opt + 96 + 14 * 8 + 4);
+    if (!r || n < 72) return 0;
+    uint32_t mdr = rd32(img + r + 8), flags = rd32(img + r + 16), ep = rd32(img + r + 20);
+    if (flags & 0x10) return ep;
+    if (ep >> 24 != 6 || !mdr) return 0;
+    const uint8_t *m = img + mdr;
+    if (memcmp(m, "BSJB", 4)) return 0;
+    const uint8_t *p = m + 16 + rd32(m + 12) + 2, *tab = 0; unsigned ns = rd16(p); p += 2;
+    for (unsigned i = 0; i < ns; i++) {
+        uint32_t o = rd32(p); p += 8; const char *nm = (const char *)p; size_t l = strlen(nm);
+        if (!strcmp(nm, "#~") || !strcmp(nm, "#-")) tab = m + o;
+        p = (const uint8_t *)(((uintptr_t)p + l + 4) & ~(uintptr_t)3);
+    }
+    if (!tab) return 0;
+    uint8_t hs = tab[6]; uint64_t valid; memcpy(&valid, tab + 8, 8); const uint8_t *q = tab + 24; uint32_t rows[64] = {0};
+    for (int i = 0; i < 64; i++) if (valid >> i & 1) { rows[i] = rd32(q); q += 4; }
+    unsigned S = hs & 1 ? 4 : 2, G = hs & 2 ? 4 : 2, B = hs & 4 ? 4 : 2;
+#define IX(t) (rows[t] > 0xffff ? 4u : 2u)
+    unsigned rs = (rows[0] > rows[26] ? rows[0] : rows[26]); if (rows[35] > rs) rs = rows[35]; if (rows[1] > rs) rs = rows[1];
+    unsigned td = rows[2] > rows[1] ? rows[2] : rows[1]; if (rows[27] > td) td = rows[27];
+    unsigned RS = rs >= 1u << 14 ? 4 : 2, TD = td >= 1u << 14 ? 4 : 2;
+    unsigned sz[6] = { 2 + S + 3 * G, RS + 2 * S, 4 + 2 * S + TD + IX(4) + IX(6), IX(4), 2 + S + B, IX(6) };
+    for (int t = 0; t < 6; t++) q += (size_t)sz[t] * rows[t];
+    uint32_t k = (ep & 0xffffff) - 1;
+    if (k >= rows[6]) return 0;
+    const uint8_t *row = q + (size_t)k * (8 + S + B + IX(8));
+#undef IX
+    uint32_t rva = rd32(row); uint16_t impl = rd16(row + 4);
+    return rva && (impl & 3) == 1 ? rva : 0;
+}
+
 static void fatal(const char *fmt, const char *a) { fprintf(stderr, "pe2: "); fprintf(stderr, fmt, a); fputc('\n', stderr); exit(70); }
 
 static int g_tracenat = -1;
@@ -403,6 +438,7 @@ static uint32_t load_module(const char *name) {
     module *m = &g_mods[g_nmods++];
     snprintf(m->name, sizeof m->name, "%s", r->name);
     m->base = base; m->size = size; m->entry_rva = rd32(img + opt + 16); m->is_dll = (chars & 0x2000) != 0;
+    { uint32_t ce = clr_native_entry(img, opt); if (ce) m->entry_rva = ce; }
     pthread_mutex_unlock(&g_ldr);
 
     /* imports */
