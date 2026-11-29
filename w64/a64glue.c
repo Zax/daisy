@@ -48,7 +48,13 @@ static const a64_reg *reg_at(uint64_t a) {
 
 /* ---------------------------------------------------------------- the dispatcher's tables */
 typedef void (*blk_t)(cpu_t *);
+#define A64_CBN 4096
+__attribute__((visibility("hidden"))) uint64_t a64_cbtgt[A64_CBN];
+void a64_cbslots(void);
 static blk_t block_at(uint64_t a) {
+    /* one of the callback entry points below, handed back to the program (the previous filter or handler a Set...
+       function returns): it stands for the program's own function */
+    if (a - (uint64_t)(uintptr_t)a64_cbslots < 8 * A64_CBN) a = a64_cbtgt[(a - (uint64_t)(uintptr_t)a64_cbslots) / 8];
     /* a small per-thread cache in front of the binary search: most transfers are returns to a few call sites */
     static __thread struct { uint64_t a; blk_t f; } cache[4096];
     unsigned h = (unsigned)((a >> 1) ^ (a >> 13)) & 4095;
@@ -261,6 +267,40 @@ __asm__(".text\n.p2align 2\n.globl _a64_fault_tramp\n_a64_fault_tramp:\n"
         " stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
         " mov x0, x16\n mov x1, sp\n bl _a64_fault_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
         " add sp, sp, #64\n ldp x29, x30, [sp], #16\n ret\n");
+/* A function pointer of the program passed to one of our functions as a typed callback (qsort's comparator, a thread
+   start, an enumeration callback): the thunk swaps it for one of these native entry points, which loads the program's
+   address and makes the same call the fault handler would, without the fault. A signal costs microseconds and
+   qsort calls its comparator once per comparison. The slots are fixed code (no executable memory is made at run
+   time) and are never reused: a program has few distinct callbacks. When they run out the pointer stays as it was
+   and the call takes the fault path. */
+__asm__(".text\n.p2align 2\n.globl _a64_cbslots\n_a64_cbslots:\n"
+        ".set a64cbn, 0\n.rept 4096\n movz x16, #a64cbn\n b La64cb\n.set a64cbn, a64cbn + 1\n.endr\n"
+        "La64cb:\n adrp x17, _a64_cbtgt@PAGE\n add x17, x17, _a64_cbtgt@PAGEOFF\n ldr x16, [x17, x16, lsl #3]\n b _a64_fault_tramp\n");
+void *a64_cb(void *p) {
+    static uint64_t key[2 * A64_CBN]; static uint16_t val[2 * A64_CBN]; static uint32_t used; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    uint64_t a = (uint64_t)(uintptr_t)p;
+    if (!a || !reg_at(a)) return p;                       /* ours, or null */
+    unsigned h = (unsigned)((a >> 2) ^ (a >> 15)) & (2 * A64_CBN - 1);
+    for (unsigned k = h;; k = (k + 1) & (2 * A64_CBN - 1)) {
+        uint64_t q = __atomic_load_n(&key[k], __ATOMIC_ACQUIRE);
+        if (q == a) return (char *)a64_cbslots + 8 * val[k];
+        if (!q) break;
+    }
+    pthread_mutex_lock(&mu);
+    void *r = p;
+    for (unsigned k = h;; k = (k + 1) & (2 * A64_CBN - 1)) {
+        if (key[k] == a) { r = (char *)a64_cbslots + 8 * val[k]; break; }
+        if (key[k]) continue;
+        if (used < A64_CBN) {
+            a64_cbtgt[used] = a; val[k] = (uint16_t)used;
+            __atomic_store_n(&key[k], a, __ATOMIC_RELEASE);  /* published after its slot is filled */
+            r = (char *)a64_cbslots + 8 * used++;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&mu);
+    return r;
+}
 /* a memory fault in lifted code: the lifter stored the registers and the instruction's address in cpu_t before the
    access (lift_a64.py, precise state), so this is the context Windows gives the handler for an access violation */
 static __thread uint64_t t_av[2];

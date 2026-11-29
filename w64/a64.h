@@ -34,6 +34,8 @@ static inline uint64_t a64_slot(cpu_t *c, int k) {
     static const int reg[4] = {1, 2, 8, 9};
     return k < 4 ? c->r[reg[k]] : *(uint64_t *)(uintptr_t)(c->r[4] + 8 + 8 * (uint64_t)k);
 }
+/* a native entry point that calls the program's function at p (p itself when it is not the program's) */
+void *a64_cb(void *p);
 static inline void a64_in(void *v, size_t n, int real, int k, cpu_t *c) {
     if (real && k < 4) { memcpy(v, &c->x[k], n); return; }
     uint64_t s = a64_slot(c, k);

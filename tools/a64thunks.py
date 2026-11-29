@@ -132,6 +132,15 @@ def definitions(ts):
     return out
 
 
+def fnptr(ts, name):
+    """a parameter that is a pointer to a function (not a pointer to one, or an array of them): "( * name ) ("""
+    ts = [t for t in strip_attrs(ts) if t not in ('const', 'volatile', 'restrict', '__restrict')]
+    for k in range(len(ts) - 4):
+        if ts[k:k + 5] == ['(', '*', name, ')', '(']:
+            return True
+    return False
+
+
 def thunk(name, ret, ps, var):
     rt = ' '.join(ret)
     # the thunk's own names cannot be a parameter's or a macro of the file's: a64c_, a64h_, a64r_
@@ -147,6 +156,9 @@ def thunk(name, ret, ps, var):
         decl, nm = d
         names.append(nm)
         body.append(f'    {decl}; a64_in(&{nm}, sizeof {nm}, A64_REAL({nm}), {k} + a64h_, a64c_);')
+        if fnptr(p, nm):
+            # the program's function pointer becomes a native entry point, so our code calls it without a fault
+            body.append(f'    {nm} = (__typeof__({nm}))a64_cb((void *){nm});')
     if var:
         body.append(f'    a64_va = a64_va_at(a64c_, {len(ps)} + a64h_);')
     call = f'{name}({", ".join(names)})'
