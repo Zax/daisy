@@ -13,8 +13,26 @@
 #define PE2_HEAP_LO    0x20000000u   /* low heap + VirtualAlloc + stacks + TEBs */
 #define PE2_HEAP_HI    0x9f000000u
 
+#ifdef __aarch64__
+/* arm64 macOS maps nothing below 4 GB, so guest memory is a 4 GB window at pe2_mem (4 GB aligned: the low 32 bits of
+   a pointer into it are the guest address). This binary's own image is aliased into the window at PE2_HOSTALIAS, so a
+   pointer to the runtime's static data is guest-visible as it is on x86-64, where the binary is linked there. */
+#define PE2_HOSTALIAS 0xa0000000u
+extern uint8_t *pe2_mem;
+extern uint64_t pe2_img_lo, pe2_img_hi;
+uint32_t pe2_a32_bad(const void *p);
+#define P(x)   ((void *)(pe2_mem + (uint32_t)(x)))
+static inline uint32_t pe2_a32(const void *p) {
+    uint64_t a = (uint64_t)(uintptr_t)p;
+    if (a - (uint64_t)(uintptr_t)pe2_mem < 0x100000000ull) return (uint32_t)a;
+    if (a - pe2_img_lo < pe2_img_hi - pe2_img_lo) return PE2_HOSTALIAS + (uint32_t)(a - pe2_img_lo);
+    return p ? pe2_a32_bad(p) : 0;
+}
+#define A32(p) pe2_a32((const void *)(p))
+#else
 #define P(x)   ((void *)(uintptr_t)(uint32_t)(x))
 #define A32(p) ((uint32_t)(uintptr_t)(p))
+#endif
 typedef uint32_t gp;                         /* an argument, or an address the program can see */
 #define LO32(p) A32(p)
 #define CO_REF 1                             /* COM object layout (dword index): vtable, count, implementation, kind */

@@ -27,6 +27,9 @@ static void dump_low_map(void) {
 /* Release reservations that hold no pages (SM_EMPTY: e.g. the gaps a system library leaves between its segments
    when the 4 GB page zero is gone) inside [lo, hi). Real mappings are never touched. */
 void pe2_claim(uint32_t lo, uint32_t hi) {
+#ifdef __aarch64__
+    (void)lo; (void)hi; return;          /* arm64: the window is ours alone, mapped before main */
+#endif
     mach_vm_address_t addr = lo; mach_vm_size_t size;
     while (addr < hi) {
         vm_region_extended_info_data_t info; mach_msg_type_number_t cnt = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t obj;
@@ -40,6 +43,12 @@ void pe2_claim(uint32_t lo, uint32_t hi) {
 }
 
 static void reserve_region(void) {
+#ifdef __aarch64__
+    /* the heap window is already mapped and zero (runtime/arm64/glue.c): all of it is free */
+    g_capfree = 1 << 16; g_free = malloc(sizeof(range) * g_capfree);
+    g_free[0] = (range){PE2_HEAP_LO, PE2_HEAP_HI - PE2_HEAP_LO}; g_nfree = 1;
+    return;
+#endif
     if (getenv("PE2_VMMAP")) dump_low_map();
     pe2_claim(PE2_HEAP_LO, PE2_HEAP_HI);
     g_capfree = 1 << 16; g_free = malloc(sizeof(range) * g_capfree); g_nfree = 0;

@@ -421,7 +421,11 @@ uint64_t w32_gcall(void *fn, int n, const uint64_t *args) {
 }
 /* a copy below 4 GB of a buffer a callback reads (only needed when the buffer is on a stack above it) */
 void *w32_low(const void *p, size_t n) {
+#ifdef __aarch64__
+    if ((uintptr_t)p - (uintptr_t)pe2_mem < 0x100000000ull) return (void *)p;
+#else
     if ((uintptr_t)p < 0x100000000ull) return (void *)p;
+#endif
     static __thread uint8_t *ring[8]; static __thread int k;
     if (n > 4096) { void *c = lo_alloc((uint32_t)n, 0); memcpy(c, p, n); once_log("low", "a %zu-byte callback buffer was copied to the heap", n); return c; }
     int i = k++ & 7; if (!ring[i]) ring[i] = lo_alloc(4096, 0);

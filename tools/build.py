@@ -6,6 +6,7 @@ import os, re, subprocess, sys
 from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = ['clang', '-target', 'x86_64-apple-macos13']
+CC_A64 = ['clang', '-target', 'arm64-apple-macos13']
 
 import functools
 
@@ -33,8 +34,41 @@ def find(gamedir, name):
 
 def prefix(name): return 'm_' + re.sub(r'[^a-z0-9]', '_', name.lower())
 
+def objpath(job):
+    """the object a module job produces: <out>.o for x86-64, <out>.a64.o for arm64"""
+    return job[3] + ('.a64.o' if len(job) > 4 and job[4] == 'arm64' else '.o')
+
+def one_a64(job):
+    """arm64: lift the module to C (pe2mac/lift_a64.py), compile the shards, and combine them into one object"""
+    path, pfx, base, out, _ = job
+    o, d = out + '.a64.o', out + '.a64'
+    lf = os.path.join(HERE, 'pe2mac', 'lift_a64.py')
+    newest = max(os.path.getmtime(lf), os.path.getmtime(os.path.join(HERE, 'pe2mac', 'rewrite.py')),
+                 os.path.getmtime(os.path.join(HERE, 'runtime', 'arm64', 'x86cpu.h')), os.path.getmtime(path))
+    if os.path.exists(o) and os.path.exists(d + '.base') and open(d + '.base').read() == hex(base) and os.path.getmtime(o) > newest:
+        return f'{os.path.basename(path)}: up to date (arm64)'
+    if os.path.exists(o): os.remove(o)          # a stale object from an older lift must not be linked
+    r = subprocess.run([sys.executable, '-I', lf, path, pfx, d, '--base', hex(base)], capture_output=True, text=True)
+    if r.returncode:
+        return f'LIFT FAILED {path}\n{r.stderr[-3000:]}'
+    cs = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith(pfx + '_') and f.endswith('.c'))
+    objs = []
+    for c in cs:
+        k = subprocess.run(CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'), '-I', os.path.join(HERE, 'runtime'), '-I', d, '-c', c, '-o', c[:-2] + '.o'],
+                           capture_output=True, text=True)
+        if k.returncode:
+            return f'COMPILE FAILED {c}\n{k.stderr[:3000]}'
+        objs.append(c[:-2] + '.o')
+    k = subprocess.run(CC_A64 + ['-r', '-nostdlib', '-o', o] + objs, capture_output=True, text=True)
+    if k.returncode:
+        return f'COMBINE FAILED {path}\n{k.stderr[:3000]}'
+    open(d + '.base', 'w').write(hex(base))
+    return r.stdout.strip()
+
 def one(job):
-    path, pfx, base, out = job
+    if len(job) > 4 and job[4] == 'arm64':
+        return one_a64(job)
+    path, pfx, base, out = job[:4]
     s = out + '.s'
     rw = os.path.join(HERE, 'pe2mac', 'rewrite.py')
     if os.path.exists(out + '.o') and os.path.exists(out + '.base') and open(out + '.base').read() == hex(base) + os.environ.get('DAISY_ORIGINAL_CODE_PTRS', '') \
@@ -176,7 +210,13 @@ def add_vc32(gamedir):
 
 def main():
     plugin = '--plugin' in sys.argv
-    gamedir, outdir, exe, dlls = sys.argv[1], sys.argv[2], sys.argv[3], [a for a in sys.argv[4:] if a != '--plugin']
+    # --arch x86_64 (the default), arm64 (lifted to native Apple silicon code), or universal (both, in one binary)
+    argv, arch = list(sys.argv), os.environ.get('DAISY_ARCH', 'x86_64')
+    if '--arch' in argv:
+        k = argv.index('--arch'); arch = argv[k + 1]; del argv[k:k + 2]
+    if arch not in ('x86_64', 'arm64', 'universal'): raise SystemExit(f'--arch {arch}: want x86_64, arm64 or universal')
+    archs = ['x86_64', 'arm64'] if arch == 'universal' else [arch]
+    gamedir, outdir, exe, dlls = argv[1], argv[2], argv[3], [a for a in argv[4:] if a != '--plugin']
     os.makedirs(outdir, exist_ok=True); optional = set()
     if dlls == ['--auto']:
         vc = add_vc32(gamedir)
@@ -209,13 +249,14 @@ def main():
     print(f'rewriting with {workers} at a time (memory {mem >> 30} GB, largest module {sizes[0] >> 20} MB)')
     with ProcessPoolExecutor(max_workers=workers) as ex:
         done = 0; tot = sum(os.path.getsize(j[0]) for j in jobs)
-        for j, r in zip(jobs, ex.map(one, jobs)):
-            print(r); done += os.path.getsize(j[0]); print('@P rewrite %.4f' % (done / tot), flush=True)
+        ajobs = [j + (a,) for a in archs for j in jobs]
+        for j, r in zip(ajobs, ex.map(one, ajobs)):
+            print(r); done += os.path.getsize(j[0]) / len(archs); print('@P rewrite %.4f' % (done / tot), flush=True)
     # a rewrite the system killed among the parallel ones (Reactive Drop's 12 MB client.dll died with no message
     # beside nine others, and rewrote alone in 69 s) gets one more try by itself before it counts as failed
-    for j in [j for j in jobs if not os.path.exists(j[3] + '.o')]:
+    for j in [j for j in ajobs if not os.path.exists(objpath(j))]:
         print('retrying alone:', os.path.basename(j[0]), flush=True); print(one(j), flush=True)
-    bad = [j for j in jobs if not os.path.exists(j[3] + '.o')]
+    bad = [j for j in jobs if not all(os.path.exists(objpath(j + (a,))) for a in archs)]
     if any(j[1] not in optional for j in bad): raise SystemExit('a needed module was not rewritten: ' + ' '.join(os.path.basename(j[0]) for j in bad if j[1] not in optional))
     for j in bad: print('left out (did not rewrite):', os.path.basename(j[0]))
     jobs = [j for j in jobs if j not in bad]; regs = [r for r in regs if r[1] not in {j[1] for j in bad}]
@@ -249,16 +290,35 @@ def main():
     srcs = [os.path.join(rt, f) for f in sorted(os.listdir(rt)) if f.endswith(('.c', '.s', '.m'))
             and (f not in guifiles if not gui else f != 'user32.m')
             and (f != 'steam32.c' or steam_ok(jobs))]   # the Steam bridge: only for a Steam game
-    objs = [j[3] + '.o' for j in jobs]
     exe_out = os.path.join(outdir, os.path.splitext(os.path.basename(exe))[0].lower())
+    outs = []
+    for a in archs:
+        out_a = exe_out if len(archs) == 1 else f'{exe_out}.{a}'
+        r = link(a, gui, plugin, rt, outdir, out_a, srcs, [objpath(j + (a,)) for j in jobs])
+        if r.returncode:
+            print('@P compile 1.0', flush=True); print(r.stderr[-4000:]); sys.exit(r.returncode)
+        outs.append(out_a)
+    if len(outs) > 1:
+        r = subprocess.run(['lipo', '-create', '-output', exe_out] + outs, capture_output=True, text=True)
+        if r.returncode: print(r.stderr); sys.exit(r.returncode)
+        for o in outs: os.remove(o)
+    print('@P compile 1.0', flush=True); print('linked ' + exe_out + (f' ({" + ".join(archs)})' if arch != 'x86_64' else ''))
+
+def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
+    if arch == 'arm64':
+        # arm64: the x86-64 glue is replaced by runtime/arm64/glue.c, and nothing is linked below 4 GB (arm64 macOS
+        # refuses a small page zero); guest memory is a window the glue maps (runtime/pe2.h)
+        srcs = [f for f in srcs if not f.endswith('.s')] + [os.path.join(rt, 'arm64', 'glue.c')]
+        cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
+              ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface', '-Wl,-w',
+               '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security']
+        return subprocess.run(cmd, capture_output=True, text=True)
     cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
           ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface',   # weak hooks of the 64-bit layer (w64/d9glue.m): absent here, so 0
            '-Wl,-pagezero_size,0x1000', '-Wl,-image_base,0xa0000000', '-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w',   # without -no_fixup_chains a newer linker ignores the load address
           
            '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'Security'] + (['-framework', 'CoreText'] if gui else [])
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    print('@P compile 1.0', flush=True); print(r.stderr[-4000:] if r.returncode else 'linked ' + exe_out)
-    sys.exit(r.returncode)
+    return subprocess.run(cmd, capture_output=True, text=True)
 
 if __name__ == '__main__':
     main()

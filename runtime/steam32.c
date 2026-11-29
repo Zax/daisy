@@ -67,7 +67,11 @@ static uint32_t st_lowstr(const char *s) {
 }
 static uint32_t st_low32(void *p) {
     if (!p) return 0;
+#ifdef __aarch64__
+    if ((uintptr_t)p - (uintptr_t)pe2_mem < 0x100000000ull) return A32(p);
+#else
     if ((uintptr_t)p < 0x100000000ull) return A32(p);
+#endif
     fprintf(stderr, "steam: a pointer the 32-bit game cannot address was returned as 0\n"); return 0;
 }
 static uint32_t st_wrap32(const char *ver, void *u);

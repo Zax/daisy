@@ -9,7 +9,12 @@
 void *lo_alloc(uint32_t size, int zero);
 void  lo_free(void *p);
 void *lo_realloc(void *p, uint32_t size, int zero);
+#ifdef __aarch64__
+extern uint8_t *pe2_mem;   /* arm64: the low heap is the guest window (runtime/pe2.h) */
+static inline int w32h_low(const void *p) { return (uintptr_t)p - (uintptr_t)pe2_mem < 0x100000000ull; }
+#else
 static inline int w32h_low(const void *p) { return (uintptr_t)p < 0x100000000ull; }
+#endif
 static inline void *w32h_malloc(size_t n) { return n >= 0xf0000000u ? 0 : lo_alloc((uint32_t)(n ? n : 1), 0); }
 static inline void *w32h_calloc(size_t a, size_t b) { size_t n = a * b; if (b && n / b != a) return 0; return n >= 0xf0000000u ? 0 : lo_alloc((uint32_t)(n ? n : 1), 1); }
 static inline void w32h_free(void *p) { if (!p) return; if (w32h_low(p)) lo_free(p); else free(p); }

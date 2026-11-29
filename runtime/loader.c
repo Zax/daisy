@@ -109,14 +109,25 @@ static int32_t api_bytes(const char *dll, const char *name) {
 }
 
 /* import stubs are part of the binary (glue.s), 16 bytes each, below 4 GB like all host code */
+#ifdef __aarch64__
+/* arm64: an import stub is only an address in the guest's stub range; the dispatcher (runtime/arm64/glue.c) sees a
+   branch to it and calls the native directly */
+static uint32_t native_stub(uint32_t i) { if (i >= 16384) fatal("%s", "too many native functions"); return PE2_STUBS + 16 * i; }
+#else
 extern uint8_t pe2_native_tab[], pe2_missing_tab[];
 static uint32_t native_stub(uint32_t i) { if (i >= 16384) fatal("%s", "too many native functions"); return A32(pe2_native_tab + 16 * i); }
+#endif
 /* the rewritten code for an original entry address (module entry points and exports only) */
 static uint32_t code_at(uint32_t orig) {
     for (const pe2_modreg *r = pe2_modules; r->name; r++) {
         if (orig - r->desc->base >= r->size) continue;
         uint32_t lo = 0, hi = r->desc->count; const pe2_entry *t = r->desc->map;
+#ifdef __aarch64__
+        /* lifted code keeps the original addresses: an entry that exists is its own address */
+        while (lo < hi) { uint32_t k = (lo + hi) / 2; if (t[k].orig == orig) return orig; if (t[k].orig < orig) lo = k + 1; else hi = k; }
+#else
         while (lo < hi) { uint32_t k = (lo + hi) / 2; if (t[k].orig == orig) return (uint32_t)t[k].neu; if (t[k].orig < orig) lo = k + 1; else hi = k; }
+#endif
     }
     return 0;
 }
@@ -167,7 +178,11 @@ static uint32_t missing_stub(const char *dll, const char *name) {
     if (i >= 4096) fatal("%s", "too many unresolved imports");
     snprintf(g_missing[i], 96, "%s!%s", dll, name);
     g_missing_bytes[i] = api_bytes(dll, name);
+#ifdef __aarch64__
+    return PE2_STUBS + 0x40000 + 16 * i;
+#else
     return A32(pe2_missing_tab + 16 * i);
+#endif
 }
 
 /* DLL names compare without their extension: winspool.drv is registered as winspool.dll */
@@ -291,6 +306,11 @@ static const pe2_modreg *find_reg(const char *name) {
    rewritten code (inside this binary's text, like the runtime's own functions), so the runtime tells the two apart
    by each module's range of rewritten code. */
 int pe2_is_program_code(uint64_t a) {
+#ifdef __aarch64__
+    /* arm64: program code is known by its original address, inside a module's image */
+    for (const pe2_modreg *r = pe2_modules; r->name; r++) if (a >= r->desc->base && a < (uint64_t)r->desc->base + r->size) return 1;
+    return 0;
+#endif
     static uint64_t lo[64], hi[64]; static int n = -1;
     if (n < 0) {
         int k = 0;
@@ -553,7 +573,12 @@ uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n) {
     return pe2_call_game(neu, args, n, sp, ecx, (uint64_t)(uintptr_t)pe2_teb);
 }
 /* the same call for code that returns a float or double: x87 st0, which the x86-64 ABI reads as a long double */
+#ifdef __aarch64__
+long double a64_call_game_fp(uint64_t, const uint32_t *, uint32_t, uint64_t, uint64_t, uint64_t);   /* runtime/arm64/glue.c */
+#define pe2_call_game_fp a64_call_game_fp
+#else
 extern long double pe2_call_game_fp(uint64_t, const uint32_t *, uint32_t, uint64_t, uint64_t, uint64_t) __asm("_pe2_call_game");
+#endif
 long double pe2_callback_fp(uint32_t orig, const uint32_t *args, uint32_t n) {
     uint32_t neu = orig >= g_text_lo && orig < g_text_hi ? orig : code_at(orig), ecx = 0, self = 0;
     uint32_t a2[16];
@@ -566,6 +591,16 @@ long double pe2_callback_fp(uint32_t orig, const uint32_t *args, uint32_t n) {
     return pe2_call_game_fp(neu, args, n, sp, ecx, (uint64_t)(uintptr_t)pe2_teb);
 }
 
+#ifdef __aarch64__
+void a64_crash_report(int sig, siginfo_t *si, void *uc_);   /* runtime/arm64/glue.c */
+static void crash(int sig, siginfo_t *si, void *uc_) {
+    a64_crash_report(sig, si, uc_);
+    fprintf(stderr, "pe2: on thread %u%s; the last Windows function it called was %s%s%s\n", pe2_teb ? *teb32(TEB_TID) : 0,
+            pthread_main_np() ? " (the main thread)" : "", t_lastnat ? g_nat[t_lastnat - 1].dll : "none",
+            t_lastnat ? "!" : "", t_lastnat ? g_nat[t_lastnat - 1].name : "");
+    _exit(72);
+}
+#else
 static void crash(int sig, siginfo_t *si, void *uc_) {
     _STRUCT_X86_THREAD_STATE64 *s = &((ucontext_t *)uc_)->uc_mcontext->__ss;
     fprintf(stderr, "pe2: signal %d rip=%#llx addr=%p r10=%#llx esp=%#llx ebp=%#llx eax=%#llx ecx=%#llx edx=%#llx\n",
@@ -596,6 +631,7 @@ static void crash(int sig, siginfo_t *si, void *uc_) {
     }
     _exit(72);
 }
+#endif
 
 void pe2_init(int argc, char **argv) {
     (void)argc;
@@ -605,6 +641,7 @@ void pe2_init(int argc, char **argv) {
     if (g_nnat > 16384) fatal("%s", "too many natives");
     /* claim the low regions first: with a 4 KB page zero, the kernel is free to place other mappings below 4 GB */
     lo_free(lo_alloc(16, 0));
+#ifndef __aarch64__   /* arm64: the whole guest window is one mapping made before main (runtime/arm64/glue.c) */
     pe2_claim(0x00010000, PE2_STUBS + PE2_STUBS_SZ);    /* module window + stubs */
     vm_address_t a = PE2_STUBS;
     if (vm_allocate(mach_task_self(), &a, PE2_STUBS_SZ, VM_FLAGS_FIXED) != KERN_SUCCESS) fatal("%s", "cannot map stubs");
@@ -614,9 +651,14 @@ void pe2_init(int argc, char **argv) {
         pe2_claim(r->desc->base, r->desc->base + sz);
         if (vm_allocate(mach_task_self(), &va, sz, VM_FLAGS_FIXED) != KERN_SUCCESS) fatal("cannot reserve the range of %s", r->name);
     }
+#endif
     for (uint32_t i = 0; i < g_nnat; i++) { pe2_argbytes[i] = g_nat[i].argbytes | (g_nat[i].flags & PE2_ST0 ? 1u << 31 : 0)
                                                         | (g_nat[i].flags & PE2_ST1 ? 1u << 30 : 0) | (g_nat[i].flags & PE2_SSE ? 1u << 29 : 0); }
+#ifndef __aarch64__
     if ((uint64_t)(uintptr_t)pe2_call_game >= 0x100000000ull) fatal("%s", "host code is above 4 GB (link with -image_base)");
+#else
+    if (0)
+#endif
     { unsigned long tsz = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__text", &tsz); g_text_lo = (uint64_t)(uintptr_t)t; g_text_hi = g_text_lo + tsz; }
     g_peb = pages_alloc(0x1000);
     /* PEB->ProcessParameters (+0x10): C runtimes read its flags; an empty RTL_USER_PROCESS_PARAMETERS */
