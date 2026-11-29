@@ -49,6 +49,7 @@ static uint16_t rd16(const void *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static void fatal(const char *fmt, const char *a) { fprintf(stderr, "pe2: "); fprintf(stderr, fmt, a); fputc('\n', stderr); exit(70); }
 
 static int g_tracenat = -1;
+static __thread uint32_t t_lastnat;   /* the last Windows function this thread called: the crash report names it */
 uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
     /* PE2_TRACE_NAT=name1,name2: log only natives whose name contains one of them (a full trace of a running
        game writes gigabytes in minutes) */
@@ -57,6 +58,7 @@ uint64_t pe2_dispatch(uint32_t idx, uint32_t *args) {
         const char *e = getenv("PE2_TRACE_NAT"); g_tracenat = e != 0;
         while (e && *e && nf < 16) { const char *c = strchr(e, ','); size_t n = c ? (size_t)(c - e) : strlen(e); snprintf(filt[nf++], 48, "%.*s", (int)n, e); e = c ? c + 1 : 0; }
     }
+    t_lastnat = idx + 1;
     if (!g_tracenat) return g_nat[idx].fn(args);
     /* PE2_TRACE_FRAMES=from,to: trace only while the client is between those frames ("*" = every native) */
     static long tf0 = -2, tf1; if (tf0 == -2) { const char *e = getenv("PE2_TRACE_FRAMES"); tf0 = -1; if (e) sscanf(e, "%ld,%ld", &tf0, &tf1); }
@@ -516,6 +518,9 @@ static void crash(int sig, siginfo_t *si, void *uc_) {
     _STRUCT_X86_THREAD_STATE64 *s = &((ucontext_t *)uc_)->uc_mcontext->__ss;
     fprintf(stderr, "pe2: signal %d rip=%#llx addr=%p r10=%#llx esp=%#llx ebp=%#llx eax=%#llx ecx=%#llx edx=%#llx\n",
             sig, s->__rip, si->si_addr, s->__r10, s->__rsp, s->__rbp, s->__rax, s->__rcx, s->__rdx);
+    fprintf(stderr, "pe2: on thread %u%s; the last Windows function it called was %s%s%s\n", pe2_teb ? *teb32(TEB_TID) : 0,
+            pthread_main_np() ? " (the main thread)" : "", t_lastnat ? g_nat[t_lastnat - 1].dll : "none",
+            t_lastnat ? "!" : "", t_lastnat ? g_nat[t_lastnat - 1].name : "");
     /* the native frames (system code keeps its frame pointers): where in the runtime or the system it stopped */
     { Dl_info di; uint64_t pc = s->__rip, *fp = (uint64_t *)(uintptr_t)s->__rbp;
       for (int i = 0; i < 16 && pc; i++) {
