@@ -631,6 +631,10 @@ class Rewriter:
                     w('    ud2\n')
                 elif following != nxt:
                     w(f'    jmp {self.L(nxt)}\n')
+        # a call whose return point was never decoded (the callee never returns and data follows): the pushed return
+        # address still names a label
+        for r in sorted({rva + self.insns[rva].size for rva in order if self.insns[rva].mnemonic == 'call'} - set(self.insns)):
+            w(f'{self.L(r)}:\n    ud2\n')
         w(f'\n.data\n.p2align 3\n.globl _{self.prefix}_entrymap\n_{self.prefix}_entrymap:\n')
         for rva in sorted(self.entries):
             if rva in self.insns:
