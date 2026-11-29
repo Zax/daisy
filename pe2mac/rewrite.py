@@ -142,6 +142,10 @@ class PE:
         {code page, element size 1 or 2, reference count -1, length}, the characters end in a NUL) or a plain
         4-aligned C string. A pushed or moved address of one is data, even when its bytes decode as instructions."""
         o = self.off(rva)
+        # a start right after the compiler's padding (int3, nop) or a return is a function: MSVC's common prologue
+        # push ebx / push ebp / push esi / push edi / push 0 reads "SUVWj" and a NUL, and Alien Swarm's material
+        # system called a skipped method through its vtable and stopped
+        if o is not None and o >= 3 and (self.b[o - 1] in (0xcc, 0x90) or self.b[o - 1] == 0xc3 or self.b[o - 3] == 0xc2): return False
         if o is not None and not rva & 3:
             # a plain C string constant (PAnsiChar / PWideChar literal), 4-aligned, printable, NUL-terminated
             k = 0
