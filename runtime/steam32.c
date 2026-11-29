@@ -21,7 +21,19 @@ const char *st_exe_dir(void) {
     return b;
 }
 static uint32_t *st_self32(void) { return P(*teb32(TEB_ECX)); }
-static void *st_u32(void) { void *u; memcpy(&u, st_self32() + CO_RES, sizeof u); return u; }
+/* Every bridge call checks that its object (ecx) is one DAISY handed out. A call on anything else goes to an object
+   whose every method returns 0, and the log says so once, instead of following a pointer that is not Steam's. */
+static uint32_t g_stobj[1024]; static int g_nstobj;
+static uint64_t st_nop(void) { return 0; }
+static void *g_st_nopvt[256]; static void *g_st_nopobj[1] = {g_st_nopvt};
+static void *st_u32(void) {
+    uint32_t self = *teb32(TEB_ECX);
+    for (int i = 0; i < g_nstobj; i++) if (g_stobj[i] == self) { void *u; memcpy(&u, st_self32() + CO_RES, sizeof u); return u; }
+    static uint32_t said[16]; static int nsaid; int seen = 0; for (int i = 0; i < nsaid; i++) if (said[i] == self) seen = 1;
+    if (!seen && nsaid < 16) { said[nsaid++] = self; fprintf(stderr, "steam: a Steam method was called on %#x, which is not a Steam object (it returns 0)\n", self); }
+    if (!g_st_nopvt[0]) for (int i = 0; i < 256; i++) g_st_nopvt[i] = (void *)st_nop;
+    return g_st_nopobj;
+}
 #define ST_VT32(slot) ((*(void ***)st_u32())[slot])
 
 /* strings from Steam live above 4 GB: the game gets a copy it can address, kept while the text is unchanged */
@@ -59,6 +71,7 @@ static uint32_t st_wrap32(const char *ver, void *u) {
     if (ti < 512 && !vts[ti]) vts[ti] = com_vtable(st_tables32[ti].dll, st_tables32[ti].names, (uint32_t)st_tables32[ti].n);
     uint32_t *o = com_new(vts[ti < 512 ? ti : 0], 16); memcpy(o + CO_RES, &u, sizeof u);
     if (nc < 1024) { c[nc].u = u; c[nc].o = A32(o); nc++; }
+    if (g_nstobj < 1024) g_stobj[g_nstobj++] = A32(o);
     pthread_mutex_unlock(&st_mu);
     return A32(o);
 }
