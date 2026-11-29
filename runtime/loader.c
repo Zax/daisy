@@ -232,10 +232,14 @@ static uint32_t export_of(uint32_t base, const char *name, uint32_t ordinal) {
 
 /* C++ exceptions, setjmp and RTTI: Microsoft's own vcruntime140.dll, which the build adds to a program that needs it */
 static const pe2_modreg *find_reg(const char *name);
+static uint32_t load_module(const char *name);
 static uint32_t crt_cxx(const char *dll, const char *name, uint32_t ordinal) {
     if (!crt_family(dll) || !find_reg("vcruntime140.dll")) return 0;
+    /* the C runtime family is also a native DLL, so pe2_load_library can hand back its pseudo handle; the C++
+       half has to come from the rewritten module itself */
     uint32_t h = pe2_load_library("vcruntime140.dll");
-    return h ? export_of(h, name, ordinal) : 0;
+    if (h && !mod_by_base(h)) h = load_module("vcruntime140.dll");
+    return h && mod_by_base(h) ? export_of(h, name, ordinal) : 0;
 }
 uint32_t pe2_get_proc(uint32_t h, const char *name, uint32_t ordinal) {
     if (mod_by_base(h)) return export_of(h, name, ordinal);
@@ -362,8 +366,10 @@ static uint32_t load_module(const char *name) {
             uint32_t e = rd32(img + (oft ? oft : ft) + 4 * k);
             if (!e) break;
             const char *fn = (e & 0x80000000u) ? 0 : (char *)img + e + 2;
-            uint32_t ord = e & 0xffff, addr = h ? export_of(h, fn, ord) : native_lookup(dll, fn, ord);
-            if (!addr && !h) addr = crt_cxx(dll, fn, ord);
+            /* h is a real module, or the pseudo handle of a native DLL (VCRUNTIME140 before its module loads: reading
+               exports from that handle failed every import crt32 lacks, and Reactive Drop stopped on memset) */
+            uint32_t ord = e & 0xffff, addr = h && mod_by_base(h) ? export_of(h, fn, ord) : native_lookup(dll, fn, ord);
+            if (!addr) addr = crt_cxx(dll, fn, ord);
             if (!addr) { char o[16]; snprintf(o, sizeof o, "#%u", ord); addr = missing_stub(dll, fn ? fn : o); }
             memcpy(img + ft + 4 * k, &addr, 4);
         }
