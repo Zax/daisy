@@ -456,6 +456,13 @@ class Lifter:
         return [f'{{ int32_t d = (int8_t){d}; int32_t n = (int16_t){self.rd(self.acc(2))}; if (!d) {trap} int32_t q = n / d; if (q != (int8_t)q) {trap}',
                 self.wr(self.acc(2), '((uint32_t)(n % d) & 0xff) << 8 | ((uint32_t)q & 0xff)'), '}']
 
+    def zx_else(self, op, s):
+        """a shift or rotate whose masked count is 0 changes nothing, except that on x86-64 a 32-bit register
+        destination is still written, which clears its upper half"""
+        if self.bits == 64 and s == 4 and op.type == X.X86_OP_REG:
+            return f'}} else {{ {self.wr(op, self.rd(op))} }}'
+        return '}'
+
     def count(self, o, s):
         """shift count, masked as x86 does: 63 for 64-bit operands, 31 for the rest"""
         cnt = '1u' if len(o) == 1 else self.rd(o[1], 1) if o[1].type != X.X86_OP_IMM else hx(o[1].imm & 0xff)
@@ -468,7 +475,7 @@ class Lifter:
         elif kind == 'F_SHR': e = 'a >> n'
         else: e = f'({T})((int64_t)({ST[s]})a >> n)'
         body = [f'{T} a = {a} & {MASK[s]}; {T} r = {e};', w('r'), self.setf(kind, s, 'r', 'a', 'n')]
-        return ['{'] + pre + [f'uint32_t n = {self.count(o, s)}; if (n) {{'] + body + ['} }']
+        return ['{'] + pre + [f'uint32_t n = {self.count(o, s)}; if (n) {{'] + body + [self.zx_else(o[0], s), '}']
 
     def i_shl(self, i, o): return self.shift(i, o, 'F_SHL')
     i_sal = i_shl
@@ -490,9 +497,11 @@ class Lifter:
             step = (f'uint32_t o = (uint32_t)((r >> {bits - 1}) & 1u); r = ((r << 1) | cf) & {MASK[s]}; cf = o;' if left else
                     f'uint32_t o = (uint32_t)(r & 1u); r = (r >> 1) | (({T})cf << {bits - 1}); cf = o;')
             nn = f'n % {bits + 1}u' if bits < 32 else 'n'
-            body = [f'{T} r = {a} & {MASK[s]}; uint32_t cf = {CF}; for (uint32_t k = {nn}; k; k--) {{ {step} }}', w('r'),
-                    f'uint32_t fl = {EFL}; fl = (fl & ~(FL_CF | FL_OF)) | cf | ((({msb}) ^ cf) << 11);', self.raw('fl')]
-        return ['{'] + pre + [f'uint32_t n = {self.count(o, s)}; if (n) {{'] + body + ['} }']
+            body = [f'{T} r = {a} & {MASK[s]}; uint32_t cf = {CF}; for (uint32_t k = {nn}; k; k--) {{ {step} }}', w('r')]
+            # OF (defined for a count of 1): rcl, the new top bit xor CF; rcr, the top two bits of the result
+            of = f'(({msb}) ^ cf)' if left else f'(({msb}) ^ (uint32_t)((r >> {bits - 2}) & 1u))'
+            body += [f'uint32_t fl = {EFL}; fl = (fl & ~(FL_CF | FL_OF)) | cf | ({of} << 11);', self.raw('fl')]
+        return ['{'] + pre + [f'uint32_t n = {self.count(o, s)}; if (n) {{'] + body + [self.zx_else(o[0], s), '}']
 
     def i_rol(self, i, o): return self.rot(i, o, True, False)
     def i_ror(self, i, o): return self.rot(i, o, False, False)
@@ -511,7 +520,7 @@ class Lifter:
         else:
             e = '(uint32_t)((((uint64_t)a << 16 | b) << n) >> 16)' if left else '(uint32_t)(((uint64_t)b << 16 | a) >> n)'
         return ['{'] + pre + [f'uint32_t n = ({cnt}) & {63 if s == 8 else 31}u; if (n) {{ {T} a = {a}, b = {b}; {T} r = {e};', w('r'),
-                              self.setf('F_SHL' if left else 'F_SHR', s, 'r', 'a', 'n'), '} }']
+                              self.setf('F_SHL' if left else 'F_SHR', s, 'r', 'a', 'n'), self.zx_else(o[0], s), '}']
 
     def i_shld(self, i, o): return self.dshift(i, o, True)
     def i_shrd(self, i, o): return self.dshift(i, o, False)
@@ -585,13 +594,17 @@ class Lifter:
                     f'__atomic_compare_exchange_n(({CT[s]} *)MEM(ea), &exp, ({CT[s]}){self.rd(o[1])}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
                     f'{T} a = {self.rd(acc)};', self.setf('F_SUB', s, 'a - exp', 'a', 'exp'), self.wr(acc, 'exp'), '}']
         return [f'{{ {T} a = {self.rd(acc)}, d = {self.rd(o[0])};', self.setf('F_SUB', s, 'a - d', 'a', 'd'),
-                f'if ((a & {MASK[s]}) == d) {{', self.wr(o[0], self.rd(o[1])), '} else {', self.wr(acc, 'd'), '} }']
+                # the accumulator is written either way, and a failed exchange writes the destination back: each write
+                # clears the upper half of a 32-bit register (as Rosetta does; the memory form already writes both)
+                f'if ((a & {MASK[s]}) == d) {{', self.wr(o[0], self.rd(o[1])), self.wr(acc, 'a'), '} else {', self.wr(acc, 'd'), self.wr(o[0], 'd'), '} }']
 
     def i_cmpxchg8b(self, i, o):
         A, D, B, C = self.acc(4), self.acc(4, 'd'), Reg('ebx', 4), Reg('ecx', 4)
         return [f'{{ {self.A} ea = {self.ea(o[0])}; uint64_t exp = (uint64_t){self.rd(D)} << 32 | {self.rd(A)};',
                 f'int ok = __atomic_compare_exchange_n((uint64_t *)MEM(ea), &exp, (uint64_t){self.rd(C)} << 32 | {self.rd(B)}, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);',
-                self.wr(A, '(uint32_t)exp'), self.wr(D, '(uint32_t)(exp >> 32)'), f'uint32_t fl = ({EFL} & ~FL_ZF) | (ok ? FL_ZF : 0);', self.raw('fl'), '}']
+                # edx:eax is written only when the exchange fails (a write would clear their upper halves on x86-64)
+                f'if (!ok) {{ {self.wr(A, "(uint32_t)exp")} {self.wr(D, "(uint32_t)(exp >> 32)")} }}',
+                f'uint32_t fl = ({EFL} & ~FL_ZF) | (ok ? FL_ZF : 0);', self.raw('fl'), '}']
 
     def i_cmpxchg16b(self, i, o):
         return [f'{{ uint64_t ea = {self.ea(o[0])}; unsigned __int128 exp = (unsigned __int128)rdx << 64 | rax;',
@@ -951,10 +964,10 @@ class Lifter:
         x = self.xr(o[1])
         return [f'{{ uint32_t r = 0; for (int k = 0; k < 16; k++) r |= (uint32_t)({x}.b[k] >> 7) << k;', self.wr(o[0], 'r'), '}']
 
-    def i_sqrtss(self, i, o): return self.xscalar(o, 'f', 'sqrtf({s})', 4)
-    def i_sqrtsd(self, i, o): return self.xscalar(o, 'g', 'sqrt({s})', 8)
-    def i_sqrtps(self, i, o): return self.xbin(o, ('f', 4), 'sqrtf({s})')
-    def i_sqrtpd(self, i, o): return self.xbin(o, ('g', 2), 'sqrt({s})')
+    def i_sqrtss(self, i, o): return self.xscalar(o, 'f', 'sse_sqrtf({s})', 4)
+    def i_sqrtsd(self, i, o): return self.xscalar(o, 'g', 'sse_sqrt({s})', 8)
+    def i_sqrtps(self, i, o): return self.xbin(o, ('f', 4), 'sse_sqrtf({s})')
+    def i_sqrtpd(self, i, o): return self.xbin(o, ('g', 2), 'sse_sqrt({s})')
     def i_rcpss(self, i, o): return self.xscalar(o, 'f', '1.0f / {s}', 4)
     def i_rcpps(self, i, o): return self.xbin(o, ('f', 4), '1.0f / {s}')
     def i_rsqrtss(self, i, o): return self.xscalar(o, 'f', '1.0f / sqrtf({s})', 4)
@@ -1324,9 +1337,10 @@ SSE_PRED = {'eq': 0, 'lt': 1, 'le': 2, 'unord': 3, 'neq': 4, 'nlt': 5, 'nle': 6,
 
 def _arith():
     # add/sub/mul/div/min/max for ss/sd/ps/pd
-    ops = {'add': '{d} + {s}', 'sub': '{d} - {s}', 'mul': '{d} * {s}', 'div': '{d} / {s}'}
-    for n, e in ops.items():
+    ops = {'add': '+', 'sub': '-', 'mul': '*', 'div': '/'}
+    for n, sym in ops.items():
         for k, (fld, lanes, size) in {'ss': ('f', 1, 4), 'sd': ('g', 1, 8), 'ps': ('f', 4, 16), 'pd': ('g', 2, 16)}.items():
+            e = ('sse_fixf' if fld == 'f' else 'sse_fix') + f'({{d}} {sym} {{s}}, {{d}}, {{s}})'   # x86 NaN results
             if lanes == 1:
                 setattr(Lifter, f'i_{n}{k}', lambda self, i, o, e=e, fld=fld, size=size: self.xscalar(o, fld, e, size))
             else:

@@ -227,6 +227,22 @@ static inline float  sse_minf(float a, float b)   { return a < b ? a : b; }     
 static inline float  sse_maxf(float a, float b)   { return a > b ? a : b; }
 static inline double sse_min(double a, double b)  { return a < b ? a : b; }
 static inline double sse_max(double a, double b)  { return a > b ? a : b; }
+/* NaN results as x86 makes them: a NaN operand comes back quieted (the first operand's when both are NaN; arm64 would
+   prefer a signalling one), and an invalid operation with no NaN operand (inf - inf, 0 * inf, 0 / 0, the root of a
+   negative number) gives the "indefinite" NaN with the sign set, where arm64 gives it with the sign clear. The check
+   costs one compare: only a NaN result takes the slow path. */
+static inline float sse_nanf(float a, float b) {
+    uint32_t u; if (a != a) { memcpy(&u, &a, 4); } else if (b != b) { memcpy(&u, &b, 4); } else u = 0xff800000u;
+    u |= 0x00400000u; float r; memcpy(&r, &u, 4); return r;
+}
+static inline double sse_nan(double a, double b) {
+    uint64_t u; if (a != a) { memcpy(&u, &a, 8); } else if (b != b) { memcpy(&u, &b, 8); } else u = 0xfff0000000000000ull;
+    u |= 0x0008000000000000ull; double r; memcpy(&r, &u, 8); return r;
+}
+static inline float  sse_fixf(float r, float a, float b)    { return __builtin_expect(r != r, 0) ? sse_nanf(a, b) : r; }
+static inline double sse_fix(double r, double a, double b)  { return __builtin_expect(r != r, 0) ? sse_nan(a, b) : r; }
+static inline float  sse_sqrtf(float a)  { return sse_fixf(sqrtf(a), a, 0.0f); }
+static inline double sse_sqrt(double a)  { return sse_fix(sqrt(a), a, 0.0); }
 static inline int32_t cvt_i32(double v, int trunc_, uint32_t mxcsr) {          /* out of range = 0x80000000, as x86 */
     if (!trunc_) { switch ((mxcsr >> 13) & 3) { case 0: v = nearbyint(v); break; case 1: v = floor(v); break; case 2: v = ceil(v); break; default: v = trunc(v); } }
     return v > -2147483649.0 && v < 2147483648.0 ? (int32_t)v : INT32_MIN;

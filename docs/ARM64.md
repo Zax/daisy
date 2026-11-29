@@ -117,49 +117,67 @@ proven on real programs. Each module's arm64 object is cached beside the x86-64 
 
 ## 5. Checking it
 
-`tests/arm64/build.sh` builds `con32.c` as a 32-bit Windows console program twice (SSE2 floating point, and x87 only).
-`tests/arm64/diff.sh <exe dir>` converts each through both paths on an Apple silicon Mac, runs both (x86-64 under
-Rosetta), and requires identical output; `con32.c` built natively is the third answer, and a deliberately changed line
-must be caught.
+`tests/arm64/build.sh <out>` builds the test programs with clang and lld-link: `con32.c` as a 32-bit console program
+twice (SSE2 floating point, and x87 only), `con32.c` as `con64.exe`, `seh64.c` (exceptions, setjmp/longjmp, threads,
+fibers, callbacks, floating point through natives), and `win.c` as `win32.exe`/`win64.exe` (a window and its messages,
+GDI drawn into a memory bitmap and read back, BitBlt and StretchBlt, a Direct3D 9 clear and triangle read back from the
+render target).
+
+`tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
+silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
+answer, and a deliberately changed line must be caught. Programs named `win*` open a window and are skipped unless
+`WINDOWED=1`; `NORUN=1` converts without running (a headless Mac), and `tests/arm64/runwin.sh <work>` later runs and
+compares what was built, on a Mac with a display. `wingui32` is `win32.exe` built with the full 32-bit window layer.
+
+`tests/arm64/certify.py <work>` is the instruction certifier: 1,749 instruction forms (every width and operand kind
+the lifter handles: integer, flags, string, stack, SSE/SSE2), 16 register, flag, xmm and memory states each, run as
+x86 code (Rosetta) and as lifted arm64 code; every general register, the defined flags, DF, every xmm register,
+MXCSR's control bits and 512 bytes of memory are compared. 32-bit forms are checked against the same text assembled
+for 64-bit mode with 32-bit operands. Not covered: x87, branches (setcc/cmovcc check the conditions), cpuid/rdtsc,
+MXCSR exception flags. Where Rosetta disagrees with the Intel manual (cmpxchg's CF/PF/AF/SF/OF) the lifter follows
+the manual and the certifier says it did not compare them. An Intel Mac would be the better truth for the rest.
 
 ## 6. Next
 
-1. **64-bit programs in the DAISY runtime.** The lifter's 64-bit mode exists (see Status); memory is easier than
-   32-bit (a 64-bit program's pointers are host pointers, no window). What remains is the bridge: 64-bit natives are typed `ms_abi` C functions called directly by the program, and arm64 has no `ms_abi`, so
-   each native needs a thunk that reads rcx/rdx/r8/r9/xmm0-3 and the stack by position and calls the C function with
-   the arm64 convention. The `W64(dll, name, ret, args...)` declarations carry every prototype; a generator can parse
-   them and emit the thunks at build time.
-2. **An instruction certifier**, as `ops/risu` did for arm2x86: one instance of every instruction form a program uses,
-   many register and flag states each, run natively on x86 and lifted on arm64, every register, flag and memory byte
-   compared.
-3. **Exceptions**: SEH dispatch from a hardware fault (the x86-64 path's crash handler walks the guest's SEH chain);
-   on arm64 the fault happens in lifted code, so the guest state has to be recovered at the faulting block.
+1. **Hardware faults inside lifted code** (a null dereference in a `__try`): the fault happens in lifted code, so the
+   guest state has to be recovered at the faulting block before the SEH dispatcher can run. Today the handler reports
+   the fault and stops.
+2. **Universal 64-bit output** (`--arch universal` for 64-bit programs falls back to x86-64 today) and callbacks with
+   floating point arguments through the fault path (integer arguments only now).
+3. **x87 in the certifier**, and running the certifier against an Intel Mac.
 4. **Speed**: registers across blocks through `cpu_t` cost a load and store per block. Passing them as arguments
    with `preserve_none` keeps them in arm64 registers across tail calls; block merging and direct calls for
    functions that return normally would remove most dispatches.
 5. **Self-modifying and run-time-made code** (Delphi window procedure thunks are handled by pattern, as on x86-64):
    anything else needs a fallback interpreter.
-6. **Windowed and graphics programs**: the window layer and Direct3D 9 compile for arm64; they need the remaining
-   pointer review above and a windowed test through `diff.sh`.
 
 ## Status
 
-Run on an Apple silicon Mac (macOS 26.5), `tests/arm64/diff.sh <32-bit exes> <work> <dir with con64.exe>`:
+Run on an Apple silicon Mac (macOS 26.5), `tests/arm64/diff.sh <32-bit exes> <work> <64-bit exes>`:
 
 ```
 ok   con32_sse: 29 lines, the same on x86-64 and arm64
 ok   con32_x87: 29 lines, the same on x86-64 and arm64
-ok   con64: 29 lines, the 64-bit lift on arm64 prints what the native build does
+ok   con64: 29 lines, the same on x86-64 and arm64 (64-bit runtime)
+ok   seh64: 9 lines, the same on x86-64 and arm64 (64-bit runtime)
 ok   control: a changed line is caught
-PASS 3 programs
+PASS 4 programs
 ```
 
+`tests/arm64/certify.py`: `1749 forms x 16 states = 27984 runs: 1749 forms identical, 0 differ, 0 not lifted`.
+Its first run found 53 differing forms, all fixed: NaN results of SSE arithmetic and square roots (x86's negative
+"indefinite" NaN), rcr's OF, the upper half of a 32-bit register after a shift or rotate by 0 and after cmpxchg, and
+cmpxchg8b writing edx:eax on success.
+
 - **32-bit programs**: lifted and linked with the full DAISY runtime by `tools/build.py --arch arm64` into a native
-  arm64 Mach-O; output identical to the x86-64 path (run under Rosetta) and to a native build of the source.
-- **64-bit programs**: the lifter has a 64-bit mode (16 registers, 64-bit operations and flags, RIP-relative and gs:
-  operands, 128-bit multiply and divide, `.pdata`-driven discovery). Proven with `tests/arm64/run64.c`, a small loader
-  that maps the image at its base and supplies the test's C runtime functions in the x64 convention. DAISY's own 64-bit
-  runtime is not yet built for arm64: its natives are `ms_abi` C functions called directly by the program, which needs
-  the generated per-native thunks described in 6.1, plus `k32.c`, `seh.c` and `pro.c`'s x86 thread-state and `rdtsc`
-  code. `tools/daisy64.py` refuses `--arch arm64` until then.
-- **Not yet run**: windowed or graphics programs, real games, and lift coverage on large real 64-bit programs.
+  arm64 Mach-O. The window layer's functions are called through typed invokers made by `tools/a64thunks.py
+  --invokers` (arm64 packs stack arguments by size, so the x86-64 path's sixteen-integer call was wrong past the eighth
+  argument).
+- **64-bit programs**: `tools/daisy64.py --arch arm64` lifts the program and builds DAISY's 64-bit runtime for arm64.
+  Every `WINAPI64` function gets a thunk made at build time (`tools/a64thunks.py`) that reads the Windows x64
+  arguments from the lifted program's registers and stack; calls into the program go through `a64_call64`, or through
+  the fault handler when a native calls a guest pointer directly. Exceptions, unwinding, setjmp/longjmp, threads and
+  fibers run on the lifted register file.
+- **Windowed programs** (`win32`, `wingui32`, `win64`) build for arm64 on a headless Mac; they have not been run on a
+  Mac with a display yet.
+- **Not yet run**: real games, and lift coverage on large real 64-bit programs.

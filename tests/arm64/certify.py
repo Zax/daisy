@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""The instruction certifier for the arm64 lifter (pe2mac/lift_a64.py).
+
+One real instance of each instruction form the lifter handles (every operand width and operand kind: register,
+immediate, memory), 16 machine states each. Each case runs twice from the same state:
+  - as x86 code (cert_x86.c: an Intel Mac, or Rosetta on Apple silicon), the ground truth
+  - as code lifted to arm64 (cert_a64.c)
+and every general register, the arithmetic flags and DF, every xmm register, MXCSR's control bits and 512 bytes of
+memory are compared. A flag the Intel manual leaves undefined after an instruction is not compared.
+
+32-bit cases: Apple silicon cannot run 32-bit x86 code, so the truth for a 32-bit case is the same instruction text
+assembled for 64-bit mode with 32-bit operands (identical results in the low 32 bits); forms that only exist in 32-bit
+mode (push/pop of 32-bit registers, pusha) are left to the 64-bit cases.
+
+Not covered yet: x87 (the x86 half does not capture the x87 state), branches (setcc and cmovcc check the same
+conditions), cpuid/rdtsc, and the MXCSR exception flags.
+
+    certify.py <work dir>          (on an Apple silicon Mac with Rosetta and capstone; ~1 minute)
+Prints one line per form that differs, then a summary; exit 0 only when nothing differs."""
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, HERE)
+import capstone  # noqa: E402
+from pe2mac.lift_a64 import Lifter  # noqa: E402
+
+NST = 16
+MEM = 512
+BUF = {32: 0x10000000, 64: 0x300000000}
+CF, PF, AF, ZF, SF, OF, DF = 0x1, 0x4, 0x10, 0x40, 0x80, 0x800, 0x400
+ARITH = CF | PF | AF | ZF | SF | OF
+F_NAMES = {0: 'ok', 1: 'illegal instruction', 2: 'memory fault', 3: 'divide error', 9: 'not lifted', 20: 'continued at the wrong address'}
+
+# ---------------------------------------------------------------------------------------------------------------
+# the cases: (asm text, flags the manual leaves undefined, state adjustments, compare floats approximately)
+
+# where Rosetta (the x86 truth on Apple silicon) disagrees with the Intel manual and with other emulators (QEMU,
+# Bochs): the lifter follows the manual, these flags are not compared, and the summary says so
+KNOWN = {'cmpxchg': (CF | PF | AF | SF | OF, 'CF PF AF SF OF: Rosetta computes them from destination - accumulator; '
+                     'the manual, QEMU and Bochs from accumulator - destination (ZF and the data are compared)')}
+
+REGS = {8: ('al', 'bl', 'cl', 'dl'), 16: ('ax', 'bx', 'cx', 'dx'), 32: ('eax', 'ebx', 'ecx', 'edx'), 64: ('rax', 'rbx', 'rcx', 'rdx')}
+PTR = {8: 'byte', 16: 'word', 32: 'dword', 64: 'qword', 128: 'xmmword'}
+CCS = 'o no b ae e ne be a s ns p np l ge le g'.split()
+
+
+def cases(mode):
+    W = (8, 16, 32) + ((64,) if mode == 64 else ())
+    b = 'rbx' if mode == 64 else 'ebx'
+    m = lambda w, d=8: f'{PTR[w]} ptr [{b} + {d}]'   # noqa: E731  rbx points into the memory buffer
+    out = []
+    add = lambda t, undef=0, adj=None, approx=False: out.append((t, undef, adj, approx))   # noqa: E731
+    for w in W:
+        a, s, c, d = REGS[w][0], REGS[w][3], REGS[w][2], REGS[w][3]
+        im = 0x5a if w == 8 else 0x1234 if w == 16 else 0x7ffffff3
+        for op in 'add sub and or xor cmp adc sbb test'.split():
+            u = AF if op in ('and', 'or', 'xor', 'test') else 0
+            add(f'{op} {a}, {s}', u); add(f'{op} {a}, {im}', u); add(f'{op} {m(w)}, {a}', u)
+            if op != 'test':
+                add(f'{op} {a}, {m(w)}', u); add(f'{op} {m(w)}, 3', u)
+        for op in 'inc dec neg not'.split():
+            add(f'{op} {s}'); add(f'{op} {m(w)}')
+        add(f'mul {s}', SF | ZF | AF | PF); add(f'imul {s}', SF | ZF | AF | PF)
+        if w > 8:
+            add(f'imul {a}, {s}', SF | ZF | AF | PF); add(f'imul {a}, {s}, -7', SF | ZF | AF | PF); add(f'imul {a}, {m(w)}, 1000', SF | ZF | AF | PF)
+        add(f'div {c}', ARITH, 'div'); add(f'idiv {c}', ARITH, 'div'); add(f'div {m(w)}', ARITH, 'div'); add(f'idiv {m(w)}', ARITH, 'div')
+        for op in 'shl shr sar rol ror rcl rcr'.split():
+            rot = op in ('rol', 'ror', 'rcl', 'rcr')
+            one = 0 if rot else AF
+            big = OF | (0 if rot else AF)
+            cl = big | (CF if not rot and w < 32 else 0)   # a count past the operand width leaves CF undefined
+            add(f'{op} {s}, 1', one); add(f'{op} {s}, 5', big); add(f'{op} {s}, cl', cl, 'cl'); add(f'{op} {m(w)}, cl', cl, 'cl')
+        if w >= 32:
+            for op in ('shld', 'shrd'):
+                add(f'{op} {a}, {s}, 7', AF | OF); add(f'{op} {a}, {s}, cl', AF | OF | CF, 'cl'); add(f'{op} {m(w)}, {s}, 3', AF | OF)
+        if w > 8:
+            for op in 'bt bts btr btc'.split():
+                add(f'{op} {a}, {s}', OF | SF | AF | PF); add(f'{op} {a}, 13', OF | SF | AF | PF); add(f'{op} {m(w)}, 9', OF | SF | AF | PF)
+            for op in ('bsf', 'bsr'):
+                add(f'{op} {a}, {s}', CF | OF | SF | AF | PF); add(f'{op} {a}, {m(w)}', CF | OF | SF | AF | PF)
+            for op in ('tzcnt', 'lzcnt'):
+                add(f'{op} {a}, {s}', OF | SF | AF | PF)
+            add(f'popcnt {a}, {s}')
+            for cc in CCS:
+                add(f'cmov{cc} {a}, {s}'); add(f'cmov{cc} {a}, {m(w)}')
+            add(f'movbe {a}, {m(w)}'); add(f'movbe {m(w)}, {a}')
+        add(f'mov {a}, {s}'); add(f'mov {a}, {m(w)}'); add(f'mov {m(w)}, {a}'); add(f'mov {m(w)}, {im}')
+        add(f'xchg {a}, {s}'); add(f'xchg {m(w)}, {a}')
+        add(f'xadd {s}, {a}'); add(f'xadd {m(w)}, {a}')
+        for t, adj in ((f'cmpxchg {s}, {c}', None), (f'cmpxchg {m(w)}, {c}', None), (f'cmpxchg {s}, {c}', 'equal'), (f'cmpxchg {m(w)}, {c}', 'meq')):
+            add(t, KNOWN['cmpxchg'][0], adj)
+        if w in (32, 64):
+            add(f'bswap {a}')
+    for cc in CCS:
+        add(f'set{cc} cl'); add(f'set{cc} byte ptr [{b} + 8]')
+    for src in ('bl', 'bx', m(8), m(16)):
+        add(f'movzx eax, {src}'); add(f'movsx eax, {src}')
+        if mode == 64:
+            add(f'movzx rax, {src}'); add(f'movsx rax, {src}')
+    add('movzx ax, bl'); add('movsx ax, bl')
+    if mode == 64:
+        add('movsxd rax, ebx'); add(f'movsxd rax, {m(32)}'); add('mov rax, 0x123456789abcdef0'); add('mov eax, ebx')
+        add('cdqe'); add('cqo'); add('cmpxchg16b xmmword ptr [rbx + 16]'); add('cmpxchg16b xmmword ptr [rbx + 16]', 0, 'meq16')
+    add('cbw'); add('cwde'); add('cwd'); add('cdq')
+    add(f'cmpxchg8b qword ptr [{b} + 8]'); add(f'cmpxchg8b qword ptr [{b} + 8]', 0, 'meq8')
+    add(f'lea eax, [{b} + {"rcx" if mode == 64 else "ecx"}*4 + 8]'); add(f'lea ax, [{b} + 3]')
+    if mode == 64:
+        add('lea rax, [rbx + rcx*8 - 100]'); add('lea eax, [rbx + rcx*2 + 5]'); add('lea r9, [r10 + r11]')
+        add('add r8, r9'); add('sub r12d, r13d'); add('xor r14w, r15w'); add('mov r10b, sil'); add('shl r11, cl', AF | OF, 'cl')
+    add('lahf'); add('sahf'); add('clc'); add('stc'); add('cmc'); add('cld'); add('std')
+    add('xlatb')
+    for p in ('movs', 'stos', 'lods', 'scas', 'cmps'):
+        for sz in 'bwd' + ('q' if mode == 64 else ''):
+            add(f'{p}{sz}', 0, 'str')
+            if p in ('movs', 'stos'):
+                add(f'rep {p}{sz}', 0, 'rep')
+            if p in ('scas', 'cmps'):
+                add(f'repe {p}{sz}', 0, 'rep'); add(f'repne {p}{sz}', 0, 'rep')
+    if mode == 64:
+        add('push rax'); add('pop rcx'); add('push 0x12345'); add('push qword ptr [rbx + 8]'); add('pop qword ptr [rbx + 16]')
+        add('pushfq'); add('popfq', 0, 'popf'); add('leave'); add('enter 16, 0'); add('push ax'); add('pop cx')
+    # SSE and SSE2
+    X = 'xmm1, xmm2'
+    xm = f'xmm1, xmmword ptr [{b} + 16]'
+    for op in ('add', 'sub', 'mul', 'div', 'min', 'max'):
+        for k, wd in (('ss', 32), ('sd', 64)):
+            add(f'{op}{k} {X}'); add(f'{op}{k} xmm1, {m(wd)}')
+        for k in ('ps', 'pd'):
+            add(f'{op}{k} {X}'); add(f'{op}{k} {xm}')
+    for k, wd in (('ss', 32), ('sd', 64)):
+        add(f'sqrt{k} {X}'); add(f'sqrt{k} xmm1, {m(wd)}')
+    add('sqrtps xmm1, xmm2'); add('sqrtpd xmm1, xmm2')
+    for op in ('rcpss', 'rcpps', 'rsqrtss', 'rsqrtps'):
+        add(f'{op} {X}', 0, None, True)
+    for op in 'andps andnps orps xorps andpd andnpd orpd xorpd pand pandn por pxor unpcklps unpckhps unpcklpd unpckhpd ' \
+              'punpcklbw punpckhbw punpcklwd punpckhwd punpckldq punpckhdq punpcklqdq punpckhqdq packuswb packsswb packssdw packusdw ' \
+              'pmullw pmulhw pmulhuw pmulld pmuludq pmaddwd psadbw paddusb paddusw psubusb psubusw paddsb paddsw psubsb psubsw ' \
+              'pminub pmaxub pminsw pmaxsw pavgb pavgw'.split():
+        add(f'{op} {X}'); add(f'{op} {xm}')
+    for s in 'bwdq':
+        add(f'padd{s} {X}'); add(f'psub{s} {xm}')
+        if s != 'q':
+            add(f'pcmpeq{s} {X}'); add(f'pcmpgt{s} {X}')
+    for op in ('comiss', 'ucomiss', 'comisd', 'ucomisd'):
+        add(f'{op} {X}')
+    for op in 'psllw pslld psllq psrlw psrld psrlq psraw psrad'.split():
+        add(f'{op} xmm1, 3'); add(f'{op} xmm1, 20'); add(f'{op} {X}', 0, 'shcount'); add(f'{op} {X}')
+    add('pslldq xmm1, 5'); add('psrldq xmm1, 11')
+    for t in ('shufps xmm1, xmm2, 0x1b', 'shufps xmm1, xmm2, 0xb1', 'shufpd xmm1, xmm2, 1', 'pshufd xmm1, xmm2, 0x4e',
+              'pshuflw xmm1, xmm2, 0x1b', 'pshufhw xmm1, xmm2, 0x93', 'pinsrw xmm1, eax, 5', 'pextrw eax, xmm1, 3',
+              'pmovmskb eax, xmm1', 'movmskps eax, xmm1', 'movmskpd eax, xmm1', 'movhlps xmm1, xmm2', 'movlhps xmm1, xmm2',
+              'movaps xmm1, xmm2', 'movups xmm1, xmm2', f'movaps {xm}', f'movups xmm1, xmmword ptr [{b} + 9]',
+              f'movaps xmmword ptr [{b} + 16], xmm1', f'movups xmmword ptr [{b} + 3], xmm1',
+              'movss xmm1, xmm2', 'movsd xmm1, xmm2', f'movss xmm1, {m(32)}', f'movsd xmm1, {m(64)}',
+              f'movss {m(32)}, xmm1', f'movsd {m(64)}, xmm1', f'movlps xmm1, {m(64)}', f'movhps xmm1, {m(64)}',
+              f'movlpd xmm1, {m(64)}', f'movhpd xmm1, {m(64)}', f'movlps {m(64)}, xmm1', f'movhps {m(64)}, xmm1',
+              'movd xmm1, eax', 'movd eax, xmm1', f'movd xmm1, {m(32)}', f'movd {m(32)}, xmm1', 'movq xmm1, xmm2',
+              f'movq xmm1, {m(64)}', f'movq {m(64)}, xmm1', 'cvtss2sd xmm1, xmm2', 'cvtsd2ss xmm1, xmm2',
+              'cvtsi2ss xmm1, eax', 'cvtsi2sd xmm1, eax', f'cvtsi2sd xmm1, {m(32)}', 'cvtss2si eax, xmm1',
+              'cvttss2si eax, xmm1', 'cvtsd2si eax, xmm1', 'cvttsd2si eax, xmm1', 'cvtdq2ps xmm1, xmm2', 'cvtps2dq xmm1, xmm2',
+              'cvttps2dq xmm1, xmm2', 'cvtps2pd xmm1, xmm2', 'cvtpd2ps xmm1, xmm2', 'cvtdq2pd xmm1, xmm2', 'cvttpd2dq xmm1, xmm2',
+              'cvtpd2dq xmm1, xmm2', f'stmxcsr {m(32)}', f'movnti {m(32)}, eax'):
+        add(t)
+    if mode == 64:
+        for t in ('movq xmm1, rax', 'movq rax, xmm1', 'cvtsi2ss xmm1, rax', 'cvtsi2sd xmm1, rax', 'cvtss2si rax, xmm1',
+                  'cvttss2si rax, xmm1', 'cvtsd2si rax, xmm1', 'cvttsd2si rax, xmm1', 'movnti qword ptr [rbx + 8], rax',
+                  'addps xmm9, xmm10', 'pxor xmm15, xmm8'):
+            add(t)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# states
+
+def f32(v): return struct.pack('<f', v)
+def f64(v): return struct.pack('<d', v)
+
+
+SPECIAL_F32 = [b'\x00\x00\xc0\x7f', b'\x01\x00\x80\x7f', b'\x00\x00\x80\x7f', b'\x00\x00\x80\xff', b'\x00\x00\x00\x80',
+               b'\x01\x00\x00\x00', f32(1.0), f32(-1.5), f32(3e9), f32(-3e9), f32(0.5), f32(2.5)]
+SPECIAL_F64 = [b'\x00\x00\x00\x00\x00\x00\xf8\x7f', b'\x01\x00\x00\x00\x00\x00\xf0\x7f', b'\x00\x00\x00\x00\x00\x00\xf0\xff',
+               b'\x00' * 7 + b'\x80', b'\x01' + b'\x00' * 7, f64(1.0), f64(-2.5), f64(1e19), f64(-3e9), f64(0.5), f64(1.5)]
+SPECIAL_INT = [0, 1, 0xffffffffffffffff, 0x80000000, 0x7fffffff, 0x8000000000000000, 0x7fffffffffffffff, 0xff, 0x80, 0x8000, 0xffff]
+
+
+def xval(rnd, s):
+    k = s % 4
+    if k == 0:   # ordinary single precision values
+        return b''.join(f32(rnd.choice((1, -1)) * rnd.uniform(0, 1000) * 2.0 ** rnd.randint(-8, 8)) for _ in range(4))
+    if k == 1:   # ordinary double precision values
+        return b''.join(f64(rnd.choice((1, -1)) * rnd.uniform(0, 1e6) * 2.0 ** rnd.randint(-20, 20)) for _ in range(2))
+    if k == 2:   # infinities, NaNs, signed zeros, denormals, values past the integer range (so inf - inf, 0 * inf...)
+        return b''.join(rnd.choice(SPECIAL_F32) for _ in range(4)) if s % 8 == 2 else b''.join(rnd.choice(SPECIAL_F64) for _ in range(2))
+    return bytes(rnd.getrandbits(8) for _ in range(16))
+
+
+def states(mode, adj, rnd):
+    B = BUF[mode]
+    mask = 0xffffffff if mode == 32 else 0xffffffffffffffff
+    out = []
+    for s in range(NST):
+        r = []
+        for k in range(16):
+            v = rnd.choice(SPECIAL_INT) if s % 3 == 1 else rnd.getrandbits(64) if s % 3 == 0 else rnd.getrandbits(rnd.choice((4, 8, 16, 31)))
+            r.append(v & mask if k < 8 else (v if mode == 64 else 0))
+        # rbx, rsp, rbp, rsi, rdi point into the memory buffer (every memory operand is [rbx + d])
+        r[3], r[4], r[5], r[6], r[7] = B + 128, B + 448, B + 320, B + 192, B + 256
+        fl = (rnd.getrandbits(12) & ARITH) | 0x202
+        if adj == 'cl':
+            r[1] = (r[1] & ~0xff) | (s * 5 % 70 if s % 2 else r[1] & 0xff)   # counts 0..69 and random ones
+        elif adj == 'div' and s % 2:
+            r[2] = 0; r[0] &= 0xff; r[1] |= 1   # a small dividend and a divisor that is not 0: these divide, not fault
+        elif adj in ('rep', 'str'):
+            r[1] = s % 9 if adj == 'rep' else r[1]
+            if s >= NST // 2: fl |= DF
+        mem = bytearray(rnd.getrandbits(8) for _ in range(MEM))
+        if adj == 'div' and s % 2:
+            mem[136] |= 1   # the memory divisor's low byte is not 0
+        if adj == 'popf':   # the value popfq loads: arithmetic flags and DF only (the trap and other system bits stay out)
+            struct.pack_into('<Q', mem, 448, (rnd.getrandbits(12) & (ARITH | DF)) | 0x202)
+        if adj in ('meq', 'meq8', 'meq16') and s % 2:
+            # memory equal to the comparand, so the exchange happens
+            if adj == 'meq':
+                struct.pack_into('<Q', mem, 128 + 8, r[0])
+            elif adj == 'meq8':
+                struct.pack_into('<II', mem, 128 + 8, r[0] & 0xffffffff, r[2] & 0xffffffff)
+            else:
+                struct.pack_into('<QQ', mem, 128 + 16, r[0], r[2])
+        if adj == 'equal' and s % 2:
+            r[2] = r[0]   # the destination (rdx) equal to the comparand (rax), so the exchange happens
+        x = [xval(rnd, s + k) for k in range(16)]
+        if adj == 'shcount':
+            x[2] = struct.pack('<Q', s * 3 % 70) + x[2][8:]   # shift counts below and past the lane width
+        if mode == 32:
+            x[8:] = [b'\x00' * 16] * 8
+        out.append((r, fl, 0x1f80, x, bytes(mem)))
+    return out
+
+
+def pack_state(st):
+    r, fl, mx, x, mem = st
+    return struct.pack('<16QQII', *r, fl, mx, 0) + b''.join(x) + mem
+
+
+SSZ = 16 * 8 + 8 + 8 + 256 + MEM
+RSZ = SSZ + 8
+
+
+def unpack_result(b):
+    r = struct.unpack_from('<16QQII', b, 0)
+    x = [b[144 + 16 * k:160 + 16 * k] for k in range(16)]
+    mem = b[400:400 + MEM]
+    fault = struct.unpack_from('<I', b, SSZ)[0]
+    return list(r[:16]), r[16], r[17], x, mem, fault
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# assembling and lifting
+
+def macho_text(path):
+    """the bytes of __text in a Mach-O object file"""
+    b = open(path, 'rb').read()
+    magic = struct.unpack_from('<I', b, 0)[0]
+    is64 = magic == 0xfeedfacf
+    ncmds = struct.unpack_from('<I', b, 16)[0]
+    off = 32 if is64 else 28
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', b, off)
+        if cmd in (0x1, 0x19):
+            nsect = struct.unpack_from('<I', b, off + (64 if is64 else 48))[0]
+            so = off + (72 if is64 else 56)
+            for k in range(nsect):
+                name = b[so:so + 16].split(b'\0')[0]
+                if name == b'__text':
+                    if is64:
+                        sz, fo = struct.unpack_from('<QI', b, so + 40)
+                    else:
+                        sz, fo = struct.unpack_from('<II', b, so + 36)
+                    return b[fo:fo + sz]
+                so += 80 if is64 else 68
+        off += size
+    raise SystemExit(f'{path}: no __text section')
+
+
+def assemble(texts, bits, work, tag):
+    """assemble each text in a 64-byte slot of its own; a text the assembler refuses is dropped and reported"""
+    texts = list(texts)
+    for _ in range(3):
+        src = os.path.join(work, f'{tag}.s'); obj = os.path.join(work, f'{tag}.o')
+        with open(src, 'w') as f:
+            f.write('.intel_syntax noprefix\n.text\n')
+            for t in texts:
+                f.write(f'.p2align 6\n{t}\n')
+        tgt = 'i386-apple-macos10.13' if bits == 32 else 'x86_64-apple-macos11'
+        r = subprocess.run(['clang', '-target', tgt, '-c', src, '-o', obj], capture_output=True, text=True)
+        if r.returncode == 0:
+            return texts, macho_text(obj)
+        bad = {int(n) for n in re.findall(r'\.s:(\d+):\d+: error', r.stderr)}
+        if not bad:
+            raise SystemExit(r.stderr[-2000:])
+        # line 1-2 are the header; text k is on line 4 + 2k
+        drop = {(n - 4) // 2 for n in bad if n >= 4 and (n - 4) % 2 == 0}
+        for k in sorted(drop):
+            print(f'  ({bits}-bit) the assembler refuses: {texts[k]}')
+        texts = [t for k, t in enumerate(texts) if k not in drop]
+    raise SystemExit('the assembler keeps refusing cases')
+
+
+class _PE:
+    def __init__(self, base, img):
+        self.base, self.img = base, img
+
+
+class _RW:
+    """what the lifter reads from a discovered module: one instruction per 64-byte slot, every slot an entry"""
+    def __init__(self, bits, code, lens, base):
+        self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32 if bits == 32 else capstone.CS_MODE_64)
+        self.cs.detail = True
+        self.pe = _PE(base, code)
+        self.insns, self.entries, self.import_targets = {}, set(), ()
+        for k in range(len(lens)):
+            i = next(self.cs.disasm(code[64 * k:64 * k + 64], base + 64 * k, 1))
+            self.insns[64 * k] = i; self.entries.add(64 * k)
+
+
+def main():
+    work = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'cert')
+    os.makedirs(work, exist_ok=True)
+    rnd = random.Random(1)
+    all_cases = []   # (mode, text, undef, approx, run bytes, states)
+    for mode in (32, 64):
+        cs = cases(mode)
+        texts = [c[0] for c in cs]
+        texts, lift_code = assemble(texts, mode, work, f'lift{mode}')
+        texts, run_code = assemble(texts, 64, work, f'run{mode}') if mode == 32 else (texts, lift_code)
+        if mode == 32:   # the 64-bit assembly may have dropped more: keep the two lists in step
+            texts2, lift_code = assemble(texts, 32, work, 'lift32')
+            assert texts2 == texts
+        info = {c[0]: c for c in cs}
+        d64 = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+        lens = []
+        for k, t in enumerate(texts):
+            i = next(d64.disasm(run_code[64 * k:64 * k + 64], 0, 1))
+            lens.append(i.size)
+            _, undef, adj, approx = info[t]
+            all_cases.append((mode, t, undef, approx, run_code[64 * k:64 * k + i.size], states(mode, adj, rnd), k))
+        # lift this width's cases
+        base = 0x400000 if mode == 32 else 0x140000000
+        rw = _RW(mode, lift_code, lens, base)
+        lf = Lifter(rw, mode)
+        out = os.path.join(work, f'a64_{mode}')
+        files = lf.emit(f'c{mode}', out)
+        with open(os.path.join(out, 'cert_cases.h'), 'w') as f:
+            f.write(f'#include "c{mode}.h"\n#define CERT_N {len(texts)}\n')
+            f.write('static void (*const cert_fn[])(cpu_t *) = {' + ', '.join(lf.B(64 * k) for k in range(len(texts))) + '};\n')
+            f.write('static const uint64_t cert_next[] = {' + ', '.join(
+                f'{base + 64 * k + rw.insns[64 * k].size:#x}ull' for k in range(len(texts))) + '};\n')
+        rt = os.path.join(HERE, 'runtime', 'arm64')
+        cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', '-I', out, '-I', rt,
+               os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
+              ['-o', os.path.join(work, f'cert_a64_{mode}')]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(r.stderr[-3000:])
+        print(f'{mode}-bit: {len(texts)} forms lifted' + (f' ({sum(len(v) for v in lf.unimpl.values())} not lifted)' if lf.unimpl else ''))
+    with open(os.path.join(work, 'cases.bin'), 'wb') as f:
+        f.write(struct.pack('<III', 0x54524543, len(all_cases), NST))
+        for mode, t, undef, approx, code, sts, k in all_cases:
+            f.write(struct.pack('<II', mode, len(code)) + code.ljust(64, b'\xcc'))
+            for st in sts:
+                f.write(pack_state(st))
+    x86 = os.path.join(work, 'cert_x86')
+    r = subprocess.run(['clang', '-arch', 'x86_64', '-O1', '-w', '-Wl,-pagezero_size,0x1000', os.path.join(HERE, 'tests', 'arm64', 'cert_x86.c'), '-o', x86], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(r.stderr[-3000:])
+    cb = os.path.join(work, 'cases.bin')
+    for prog, res in ((x86, 'x86.bin'), (os.path.join(work, 'cert_a64_32'), 'a32.bin'), (os.path.join(work, 'cert_a64_64'), 'a64.bin')):
+        r = subprocess.run(['perl', '-e', 'alarm 300; exec @ARGV', prog, cb, os.path.join(work, res)], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f'{os.path.basename(prog)} exited with {r.returncode}: {r.stderr[-1500:]}')
+    xr = open(os.path.join(work, 'x86.bin'), 'rb').read()
+    ar = {32: open(os.path.join(work, 'a32.bin'), 'rb').read(), 64: open(os.path.join(work, 'a64.bin'), 'rb').read()}
+    seen = {32: 0, 64: 0}
+    bad, unlifted, total = [], [], 0
+    for ci, (mode, t, undef, approx, code, sts, k) in enumerate(all_cases):
+        diffs = []
+        for s in range(NST):
+            x = unpack_result(xr[(ci * NST + s) * RSZ:(ci * NST + s + 1) * RSZ])
+            a = unpack_result(ar[mode][(seen[mode] * NST + s) * RSZ:(seen[mode] * NST + s + 1) * RSZ])
+            total += 1
+            d = compare(mode, x, a, undef, approx)
+            if d:
+                diffs.append((s, d))
+        seen[mode] += 1
+        if diffs:
+            (unlifted if all('not lifted' in d for _, d in diffs) else bad).append((mode, t, diffs))
+    # the negative control: a result changed by one bit must be caught
+    x = unpack_result(xr[:RSZ]); y = list(x); y[0] = list(x[0]); y[0][0] ^= 1 << 7
+    assert compare(all_cases[0][0], x, tuple(y), 0, False), 'the comparison misses a changed register'
+    for mode, t, diffs in bad:
+        s, d = diffs[0]
+        print(f'DIFF ({mode}-bit) {t}: {len(diffs)}/{NST} states; state {s}: {d}')
+    for mode, t, _ in unlifted:
+        print(f'NOT LIFTED ({mode}-bit) {t}')
+    n = len(all_cases)
+    print(f'{n} forms x {NST} states = {total} runs: {n - len(bad) - len(unlifted)} forms identical, {len(bad)} differ, {len(unlifted)} not lifted')
+    print('control: a changed register is caught')
+    for k, (_, why) in KNOWN.items():
+        print(f'not compared, {k}: {why}')
+    return 1 if bad or unlifted else 0
+
+
+def compare(mode, x, a, undef, approx):
+    xr, xf, xm, xx, xmem, xfault = x
+    ar, af, am, ax, amem, afault = a
+    if xfault or afault:
+        if xfault == afault:
+            return None
+        return f'x86 {F_NAMES.get(xfault, xfault)}, arm64 {F_NAMES.get(afault, afault)}'
+    out = []
+    names = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'] + [f'r{k}' for k in range(8, 16)]
+    msk = 0xffffffff if mode == 32 else 0xffffffffffffffff
+    for k in range(8 if mode == 32 else 16):
+        if (xr[k] ^ ar[k]) & msk:
+            out.append(f'{names[k]} {xr[k] & msk:#x} vs {ar[k] & msk:#x}')
+    fm = (ARITH | DF) & ~undef
+    if (xf ^ af) & fm:
+        out.append(f'flags {xf & fm:#x} vs {af & fm:#x} (bits {(xf ^ af) & fm:#x})')
+    if (xm ^ am) & ~0x3f:
+        out.append(f'mxcsr {xm:#x} vs {am:#x}')
+    for k in range(8 if mode == 32 else 16):
+        if xx[k] != ax[k]:
+            if approx and close(xx[k], ax[k]):
+                continue
+            out.append(f'xmm{k} {xx[k][::-1].hex()} vs {ax[k][::-1].hex()}')
+    if xmem != amem:
+        o = next(i for i in range(MEM) if xmem[i] != amem[i])
+        out.append(f'memory at +{o} {xmem[o]:02x} vs {amem[o]:02x}')
+    return '; '.join(out) or None
+
+
+def close(p, q):
+    """rcp/rsqrt: Intel promises a relative error within 1.5 * 2^-12, and the exact value differs by chip"""
+    for (u,), (v,) in zip(struct.iter_unpack('<f', p), struct.iter_unpack('<f', q)):
+        if u != u and v != v:
+            continue
+        if u == v:
+            continue
+        if abs(u - v) > 2 ** -11 * max(abs(u), abs(v)):
+            return False
+    return True
+
+
+if __name__ == '__main__':
+    sys.exit(main())
