@@ -10,7 +10,26 @@ folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index
 # --arch arm64: the code is lifted to arm64 (pe2mac/lift_a64.py), the runtime gets arm64 entry points made by
 # tools/a64thunks.py, and each image is mapped at its base when the app starts (w64/a64glue.c). See docs/ARM64.md.
 ARCH = opt('--arch', os.environ.get('DAISY_ARCH64', 'x86_64'))
-if ARCH not in ('x86_64', 'arm64'): raise SystemExit(f'daisy64: --arch {ARCH}: x86_64 or arm64')
+if ARCH not in ('x86_64', 'arm64', 'universal'): raise SystemExit(f'daisy64: --arch {ARCH}: x86_64, arm64 or universal')
+if ARCH == 'universal':
+    # both builds into the same output folder (the program's files are copied once; the second copy has nothing
+    # new), each one's binary kept aside, then one binary with both: Apple silicon runs the arm64 half, Intel the other
+    if os.environ.get('DAISY_HOST', 'local') != 'local': raise SystemExit('daisy64: --arch universal builds on this Mac only (DAISY_HOST=local)')
+    L = os.path.abspath(os.environ.get('DAISY_OUT') or f'{H}/build/run/app_{name}')
+    args = list(sys.argv[1:]); i = args.index('--arch') if '--arch' in args else None
+    if i is not None: del args[i:i + 2]
+    for a in ('x86_64', 'arm64'):
+        r = subprocess.run([sys.executable, '-I', '-B', os.path.abspath(__file__)] + args + ['--arch', a], env=dict(os.environ, DAISY_OUT=L))
+        if r.returncode: sys.exit(f'daisy64: the {a} half failed')
+        os.replace(f'{L}/bin', f'{L}/bin.{a}')
+    r = subprocess.run(['lipo', '-create', '-output', f'{L}/bin', f'{L}/bin.x86_64', f'{L}/bin.arm64'], capture_output=True, text=True)
+    if r.returncode: sys.exit('daisy64: lipo: ' + r.stderr.strip())
+    exe_in_app = f'{L}/{name}.app/Contents/MacOS/{name}'
+    shutil.copy(f'{L}/bin', exe_in_app)
+    subprocess.run(['codesign', '-s', '-', '-f', f'{L}/{name}.app'], capture_output=True)
+    for a in ('x86_64', 'arm64'): os.remove(f'{L}/bin.{a}')
+    print('universal:', subprocess.run(['lipo', '-archs', exe_in_app], capture_output=True, text=True).stdout.strip())
+    sys.exit(0)
 if ARCH == 'arm64' and os.environ.get('DAISY_HOST', 'local') != 'local': raise SystemExit('daisy64: --arch arm64 builds on this Mac only (DAISY_HOST=local)')
 skip = set(filter(None, opt('--skip').lower().split(','))); B = f'{H}/build/app_{name}'; shutil.rmtree(B, ignore_errors=True); os.makedirs(B + '/src')
 DATA = os.environ.get('DAISY_DATA') or os.path.join(os.path.dirname(H), 'pe2mac-data')

@@ -6,10 +6,9 @@
 # Python, capstone and 7-Zip ship inside the app; only Apple's compiler (Command Line Tools) comes from the system.
 # Output the app reads: "STAGE <text>", "PROGRESS <0-100>", and last "DONE <folder>" or "FAILED: <reason>".
 # DAISY_ARCH: the machine code of a converted 32-bit Windows program: x86_64 (the default, runs on Apple silicon through
-# Rosetta), arm64 (native Apple silicon code) or universal (both in one app). A 64-bit program is built for x86_64 or
-# arm64; universal gives it x86_64 so far.
+# Rosetta), arm64 (native Apple silicon code) or universal (both in one app), for 32-bit and 64-bit programs alike.
 ARCH="${DAISY_ARCH:-x86_64}"
-A64="$ARCH"; [ "$A64" = universal ] && A64=x86_64   # tools/daisy64.py makes one arch per app
+A64="$ARCH"
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
 # saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root
@@ -292,7 +291,6 @@ plug=""; np=$(find "$top" -mindepth 2 -maxdepth 4 -iname '*.dll' 2>/dev/null | h
 sc=""; if [ -d "$D/learn" ] && ls "$D/learn" 2>/dev/null | grep -q '\.req'; then rm -rf "$B/sc"; cp -R "$D/learn" "$B/sc" && sc="--sc $B/sc"; fi
 export DAISY_DXC="$K/kit/sc/bin/dxc" DAISY_DXLIB="$K/kit/sc/lib/libdxcompiler.dylib" DAISY_DXASM="$K/kit/sc/bin/dxasm" DAISY_DXBC2DXIL="$K/kit/sc/bin/dxbc2dxil" DAISY_CONV12="$K/kit/sc/bin/conv12"
 if [ "$bits" = 64 ]; then
-[ "$ARCH" = universal ] && echo "NOTE: universal output is for 32-bit programs so far; this 64-bit program is built for x86-64" >> "$B/build.log"
 MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$exe" "$n" --top "$top" --arch "$A64" ${known:+--args "$known"} $plug $sc 2>&1 \
   | /usr/bin/awk -v lf="$B/build.log" 'BEGIN { lo["rewrite"]=12; hi["rewrite"]=50; lo["data"]=50; hi["data"]=60; lo["compile"]=60; hi["compile"]=97
           name["data"]="Copying game files"; name["compile"]="Building the Mac app" }
