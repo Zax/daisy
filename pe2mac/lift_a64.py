@@ -68,6 +68,8 @@ class Lifter:
         self.rw, self.pe, self.bits = rw, rw.pe, bits
         self.reg = rw.cs.reg_name
         self.unimpl = defaultdict(list)
+        self.top = None                  # the start of the block being written, when it loops to itself
+        self.xloc = ()                   # the SSE registers the block being written keeps in locals
         self.W = bits // 8                               # stack slot and pointer size
         self.T = 'uint32_t' if bits == 32 else 'uint64_t'   # a register value
         self.A = self.T                                  # an address
@@ -95,9 +97,9 @@ class Lifter:
         self.LOAD = (f'{self.T} ' + ', '.join(f'{r} = c->r[{k}]' for k, r in enumerate(self.gpr)) +
                      '; greg_t fres = c->fres, fa = c->fa, fb = c->fb; uint32_t fop = c->fop, fcf = c->fcf; '
                      'uint8_t *const M = ' + ('pe2_mem' if bits == 32 else '0') + '; (void)M;')
-        self.SYNC = (' '.join(f'c->r[{k}] = {r};' for k, r in enumerate(self.gpr)) +
+        self.SYNC = self.SYNC0 = (' '.join(f'c->r[{k}] = {r};' for k, r in enumerate(self.gpr)) +
                      ' c->fop = fop; c->fres = fres; c->fa = fa; c->fb = fb; c->fcf = fcf;')
-        self.RELOAD = (' '.join(f'{r} = c->r[{k}];' for k, r in enumerate(self.gpr)) +
+        self.RELOAD = self.RELOAD0 = (' '.join(f'{r} = c->r[{k}];' for k, r in enumerate(self.gpr)) +
                        ' fop = c->fop; fres = c->fres; fa = c->fa; fb = c->fb; fcf = c->fcf;')
         assert n in (8, 16)
         # precise state at a memory access (64-bit): before each instruction that can fault on memory, the registers
@@ -232,7 +234,8 @@ class Lifter:
     def xr(self, op):
         n = self.rname(op)
         if not n.startswith('xmm'): raise Unlifted(f'register {n}')
-        return f'c->x[{n[3:]}]'
+        # an SSE register the block keeps in a local (see block); the rest stay in cpu_t
+        return f'a64x{n[3:]}' if n in self.xloc else f'c->x[{n[3:]}]'
 
     def isgpr(self, op):
         return op.type == X.X86_OP_REG and self.rname(op) in self.names
@@ -242,6 +245,10 @@ class Lifter:
         return hx64(rva + self.pe.base) if self.bits == 64 else hx(rva + self.pe.base)
 
     def goto(self, rva):
+        if rva == self.top:
+            # a branch back to the start of this block (a loop that is one block): the registers and flags stay in
+            # locals; going round through cpu_t stored and reloaded all of them on every iteration
+            return ['goto a64top;']
         if rva in self.blocks:
             return [self.SYNC, f'MUSTTAIL return {self.B(rva)}(c);']
         return [f'c->eip = {self.gaddr(rva)};', self.SYNC, 'MUSTTAIL return a64_go(c);']
@@ -1209,10 +1216,29 @@ class Lifter:
                 out.add('flags')
             elif n in self.names:
                 out.add(self.names[n][0])
+            elif n.startswith('xmm'):
+                out.add(n)
         return out
+
+    def xmm_regs(self, start):
+        """(SSE registers the block reads or writes, those it writes), or None when capstone cannot say for one of
+        its instructions (the block then uses cpu_t for all of them)"""
+        ins, r, used, wrote = self.rw.insns, start, set(), set()
+        while True:
+            i = ins[r]; nxt = r + i.size
+            try:
+                rd, wr = i.regs_access()
+            except Exception:
+                return None
+            for x in rd: n = self.reg(x); used |= {n} if n.startswith('xmm') else set()
+            for x in wr: n = self.reg(x); wrote |= {n} if n.startswith('xmm') else set()
+            if self.flow(i) or nxt in self.blocks or nxt not in ins: break
+            r = nxt
+        return used | wrote, wrote
 
     def sync_dirty(self, dirty, addr):
         st = [f'c->eip = {hx64(addr)};'] + [f'c->r[{self.reg_index[r]}] = {r};' for r in self.gpr if r in dirty]
+        st += [f'c->x[{x[3:]}] = a64x{x[3:]};' for x in sorted(dirty) if x in self.xloc]
         if 'flags' in dirty:
             st.append('c->fop = fop; c->fres = fres; c->fa = fa; c->fb = fb; c->fcf = fcf;')
         # the barrier keeps these stores: without it they are dead to the compiler (the block's exit stores the same
@@ -1221,11 +1247,45 @@ class Lifter:
         return ' '.join(st) + ' __asm__ volatile("" : : "r"(c) : "memory");'
 
 
+    @staticmethod
+    def flow(i):
+        m = flow_mn(i.mnemonic)
+        return m in JCC or m in LOOPS or m in ('jecxz', 'jrcxz', 'jmp', 'call', 'ret') or m in UNSUPPORTED
+
+    def loops_to(self, start):
+        """whether the block that starts at start branches straight back to its own start"""
+        ins, base, r = self.rw.insns, self.pe.base, start
+        while True:
+            i = ins[r]; nxt = r + i.size
+            if self.flow(i):
+                o = i.operands
+                return flow_mn(i.mnemonic) != 'call' and len(o) == 1 and o[0].type == X.X86_OP_IMM and o[0].imm - base == start
+            if nxt in self.blocks or nxt not in ins: return False
+            r = nxt
+
     def block(self, start):
         ins = self.rw.insns
-        out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD]
+        # the SSE registers live in locals for the block, like the general registers: in cpu_t every vector
+        # operation went through memory (a store and a reload between each step of a 64-bit integer op in SSE)
+        xr = self.xmm_regs(start)
+        self.xloc, xw = (xr[0], xr[1]) if xr else ((), set())
+        xload = ' '.join(f'xmm_t a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc))
+        xsync = ' '.join(f'c->x[{x[3:]}] = a64x{x[3:]};' for x in sorted(xw))
+        self.SYNC, self.RELOAD = self.SYNC0 + (' ' + xsync if xsync else ''), self.RELOAD0 + (' ' + ' '.join(f'a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc)) if self.xloc else '')
+        out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD + (' ' + xload if xload else '')]
         rva = start
         dirty = set()
+        self.top = start if self.loops_to(start) else None
+        if self.top is not None:
+            out.append('    a64top: __attribute__((unused));')
+            if self.precise:
+                # coming round again, cpu_t holds the previous iteration's registers only where they were synced:
+                # everything the block writes counts as unsynced at its start
+                r = start
+                while True:
+                    i = ins[r]; dirty |= self.written(i); nxt = r + i.size
+                    if self.flow(i) or nxt in self.blocks or nxt not in ins: break
+                    r = nxt
         while True:
             i = ins[rva]
             out.append(f'    /* {i.address:08x} {i.mnemonic} {i.op_str} */')
@@ -1251,6 +1311,7 @@ class Lifter:
                 break
             rva = nxt
         out.append('}\n')
+        self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
 
 
