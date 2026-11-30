@@ -33,6 +33,7 @@ static inline uint32_t pe2_a32(const void *p) {
 #define P(x)   ((void *)(uintptr_t)(uint32_t)(x))
 #define A32(p) ((uint32_t)(uintptr_t)(p))
 #endif
+#define d9_p(x) (x)                          /* the 64-bit build's object widening (w64/d9compat.h); 32-bit: as is */
 typedef uint32_t gp;                         /* an argument, or an address the program can see */
 #define LO32(p) A32(p)
 #define CO_REF 1                             /* COM object layout (dword index): vtable, count, implementation, kind */

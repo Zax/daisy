@@ -27,6 +27,21 @@
 #include "../w64/w64.h"
 
 #define W32_SX(v) ((uint32_t)(v) >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)(uint32_t)(v) : (uint64_t)(uint32_t)(v))
+/* A 32-bit value that may be a pointer, widened for the 64-bit layer. On x86-64 guest memory is the low 4 GB, so it
+   is W32_SX. On arm64 guest memory is the 4 GB window at pe2_mem (4 GB aligned), so a pointer is pe2_mem | v: its low
+   32 bits stay v, so LOWORD/HIWORD and (int) views of a value that was not a pointer still read the same.
+   MAKEINTRESOURCE ids (below 64 KB) and negative values (HWND_TOPMOST) stay what they are. */
+#ifdef __aarch64__
+static inline uint64_t W32_PX(uint32_t v) { return v >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)v : v < 0x10000u ? v : (uint64_t)(uintptr_t)pe2_mem | v; }
+/* a 64-bit value that cannot become 32 bits: above 4 GB, not negative, not in the guest window */
+static inline int W32_HI(uint64_t v) { return v >> 32 && (v >> 32) != 0xffffffffu && v - (uint64_t)(uintptr_t)pe2_mem >= 0x100000000ull; }
+/* a guest address in either form (a widened pointer comes back as pe2_mem | v) */
+static inline uintptr_t W32_G(uintptr_t p) { return p - (uintptr_t)pe2_mem < 0x100000000ull ? (uint32_t)p : p; }
+#else
+#define W32_PX(v) W32_SX(v)
+#define W32_HI(v) ((uint64_t)(v) >> 32 && ((uint64_t)(v) >> 32) != 0xffffffffu)
+#define W32_G(p) (p)
+#endif
 typedef WINAPI64 uint64_t (*fn16)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef WINAPI64 int64_t (*wproc64)(void *, uint32_t, uint64_t, int64_t);
@@ -203,16 +218,16 @@ static void conv(const lay *l, const uint8_t *src, int src64, uint8_t *dst, int 
                 memcpy(d, &v, 4);
             } break;   /* syncing back never changes the original's cbSize */
         case 'p': if (src64) { uint64_t v; memcpy(&v, s, 8); uint32_t t = (uint32_t)v;
-                if (v >> 32 && (v >> 32) != 0xffffffffu) once_log(l->name, "%s: a pointer field above 4 GB (%#llx) was cut to 32 bits", l->name, (unsigned long long)v);
-                memcpy(d, &t, 4); } else { uint32_t t; memcpy(&t, s, 4); uint64_t v = W32_SX(t); memcpy(d, &v, 8); } break;
+                if (W32_HI(v)) once_log(l->name, "%s: a pointer field above 4 GB (%#llx) was cut to 32 bits", l->name, (unsigned long long)v);
+                memcpy(d, &t, 4); } else { uint32_t t; memcpy(&t, s, 4); uint64_t v = W32_PX(t); memcpy(d, &v, 8); } break;
         case '@': conv(f->sub, s, src64, d, fresh, orig_is_src); break;
         case '*': {
-            uint64_t sp = 0, dp = 0; if (src64) memcpy(&sp, s, 8); else memcpy(&sp, s, 4);
+            uint64_t sp = 0, dp = 0; if (src64) memcpy(&sp, s, 8); else { memcpy(&sp, s, 4); sp = sp ? W32_PX((uint32_t)sp) : 0; }
             if (fresh) {
                 if (sp) { uint8_t *c = ar_get(src64 ? f->sub->s32 : f->sub->s64); conv(f->sub, (const uint8_t *)(uintptr_t)sp, src64, c, 1, orig_is_src); dp = (uint64_t)(uintptr_t)c; }
                 if (src64) { uint32_t t = (uint32_t)dp; memcpy(d, &t, 4); } else memcpy(d, &dp, 8);
             } else {
-                if (src64) memcpy(&dp, d, 4); else memcpy(&dp, d, 8);
+                if (src64) { memcpy(&dp, d, 4); dp = dp ? W32_PX((uint32_t)dp) : 0; } else memcpy(&dp, d, 8);
                 if (sp && dp && sp != dp) conv(f->sub, (const uint8_t *)(uintptr_t)sp, src64, (uint8_t *)(uintptr_t)dp, 0, orig_is_src);
             }
             break; }
@@ -334,7 +349,7 @@ static const nrule g_nr[] = {
 static void *nfn(const char *dll, const char *name);
 static int cls_of(uint64_t h, char *o, int n) {
     static WINAPI64 int (*gc)(void *, char *, int); if (!gc) gc = nfn("user32.dll", "GetClassNameA");
-    o[0] = 0; return h && gc ? gc((void *)(uintptr_t)h, o, n) : 0;
+    o[0] = 0; return h && gc ? gc((void *)(uintptr_t)W32_PX((uint32_t)h), o, n) : 0;
 }
 
 /* The built-in control class whose procedure a native procedure is. A program superclasses the controls (VCL's
@@ -398,7 +413,7 @@ void *w32_proc(void *native) {
     uint32_t a = pe2_native_addr("user32.dll", nm); g_wpfn[g_nwp] = native; g_wpaddr[g_nwp++] = a;
     pthread_mutex_unlock(&g_wpm); return (void *)(uintptr_t)a;
 }
-static void *wp_native(uintptr_t p) { if (p >> 32) return 0; for (int i = 0; i < g_nwp; i++) if (g_wpaddr[i] == (uint32_t)p) return g_wpfn[i]; return 0; }
+static void *wp_native(uintptr_t p) { p = W32_G(p); if (p >> 32) return 0; for (int i = 0; i < g_nwp; i++) if (g_wpaddr[i] == (uint32_t)p) return g_wpfn[i]; return 0; }
 #ifdef __aarch64__
 static int is_stub(uintptr_t p) { return p - PE2_STUBS < 16u * 16384; }   /* on arm64 a native's stub is a guest address */
 #else
@@ -409,7 +424,7 @@ static int is_stub(uintptr_t p) { return p >= (uintptr_t)pe2_native_tab && p < (
    32-bit entry) */
 static int is_guest(uintptr_t p) {
     static uint64_t lo, hi; if (!hi) { unsigned long sz = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__text", &sz); lo = (uint64_t)(uintptr_t)t; hi = lo + sz; }
-    if (!p) return 0;
+    p = W32_G(p); if (!p) return 0;
     if (p >= lo && p < hi) return is_stub(p) || pe2_is_program_code(p);   /* our own functions are the rest of the text */
     return p < 0x100000000ull;   /* original addresses and thunks the program built in its memory */
 }
@@ -417,11 +432,11 @@ static int is_guest(uintptr_t p) {
 /* a message from the program to one of our procedures (or default procedures) */
 static uint64_t msg_in(void *fn, uint32_t h, uint32_t m, uint32_t wp, uint32_t lp) {
     if (!fn) return 0;
-    cvset s; cv_begin(&s); uint64_t w = W32_SX(wp), l = W32_SX(lp);
+    cvset s; cv_begin(&s); uint64_t w = W32_PX(wp), l = W32_PX(lp);
     msg_conv(&s, 1, h, m, &w, &l, proc_class(fn));
-    int64_t r = ((wproc64)fn)((void *)(uintptr_t)h, m, w, (int64_t)l);
+    int64_t r = ((wproc64)fn)((void *)(uintptr_t)W32_PX(h), m, w, (int64_t)l);
     cv_end(&s);
-    if ((uint64_t)r >> 32 && ((uint64_t)r >> 32) != 0xffffffffu) once_log("ret", "message %#x returned a value above 4 GB (%#llx)", m, (unsigned long long)r);
+    if (W32_HI((uint64_t)r)) once_log("ret", "message %#x returned a value above 4 GB (%#llx)", m, (unsigned long long)r);
     return (uint32_t)r;
 }
 /* a message from us to one of the program's procedures */
@@ -432,19 +447,19 @@ int64_t w32_wcall(void *proc, void *h, uint32_t m, uint64_t wp, int64_t lp) {
     if (!pe2_teb) { once_log("wcall-main", "message %#x for a program procedure on a thread without one", m); return 0; }
     cvset s; cv_begin(&s); uint64_t w = wp, l = (uint64_t)lp;
     msg_conv(&s, 0, (uint64_t)(uintptr_t)h, m, &w, &l, 0);
-    if (l >> 32 && (l >> 32) != 0xffffffffu) once_log("lp", "message %#x: lparam %#llx is above 4 GB", m, (unsigned long long)l);
+    if (W32_HI(l)) once_log("lp", "message %#x: lparam %#llx is above 4 GB", m, (unsigned long long)l);
     uint32_t a[4] = {(uint32_t)(uintptr_t)h, m, (uint32_t)w, (uint32_t)l};
     uint64_t r = pe2_callback((uint32_t)p, a, 4);
     cv_end(&s);
-    return (int64_t)W32_SX(r);
+    return (int64_t)W32_PX((uint32_t)r);   /* an LRESULT can be a handle (WM_CTLCOLOR*) */
 }
 uint64_t w32_gcall(void *fn, int n, const uint64_t *args) {
     uintptr_t p = (uintptr_t)fn;
     if (!is_guest(p)) { once_log("gcall-native", "callback %#lx is not program code", (unsigned long)p); return 0; }
     if (!pe2_teb) { once_log("gcall-main", "a program callback on a thread without one"); return 0; }
     uint32_t a[16]; if (n > 16) n = 16;
-    for (int i = 0; i < n; i++) { a[i] = (uint32_t)args[i]; if (args[i] >> 32 && (args[i] >> 32) != 0xffffffffu) once_log("gcall-arg", "callback argument %d above 4 GB (%#llx)", i, (unsigned long long)args[i]); }
-    return W32_SX(pe2_callback((uint32_t)p, a, (uint32_t)n));
+    for (int i = 0; i < n; i++) { a[i] = (uint32_t)args[i]; if (W32_HI(args[i])) once_log("gcall-arg", "callback argument %d above 4 GB (%#llx)", i, (unsigned long long)args[i]); }
+    return W32_PX(pe2_callback((uint32_t)W32_G(p), a, (uint32_t)n));
 }
 /* a copy below 4 GB of a buffer a callback reads (only needed when the buffer is on a stack above it) */
 void *w32_low(const void *p, size_t n) {
@@ -460,7 +475,7 @@ void *w32_low(const void *p, size_t n) {
 }
 
 /* ================= the generic 32-bit entry ================= */
-enum { T_PLAIN, T_SX, T_M8, T_S8, T_M16, T_S16, T_PT, T_PP };
+enum { T_PLAIN, T_SX, T_M8, T_S8, T_M16, T_S16, T_PT, T_PP, T_PX };
 typedef struct { const char *fn; int arg; const char *lay; int out; int cnt; } fconv;
 static const fconv g_fc[] = {
     {"RegisterClassW", 0, "WNDCLASS", 0}, {"RegisterClassA", 0, "WNDCLASS", 0},
@@ -495,7 +510,7 @@ static w32_desc **g_descs; static unsigned long g_ndesc;
 
 static int ptype(const char *s, int n, int is_pt_fn) {
     char t[96]; int k = 0; for (int i = 0; i < n && k < 95; i++) t[k++] = s[i]; t[k] = 0;
-    if (strchr(t, '(')) return T_SX;                                     /* a function pointer */
+    if (strchr(t, '(')) return T_PX;                                     /* a function pointer */
     int e = k; while (e > 0 && (t[e - 1] == ' ')) e--; t[e] = 0;
     int b = e; while (b > 0 && (isalnum((unsigned char)t[b - 1]) || t[b - 1] == '_')) b--;
     if (b > 0) t[b] = 0;                                                  /* drop the parameter's name */
@@ -503,7 +518,7 @@ static int ptype(const char *s, int n, int is_pt_fn) {
     char *p = t; while (*p == ' ') p++;
     if (!strncmp(p, "const ", 6)) p += 6;
     if (strstr(p, "**") || !strcmp(p, "uint64_t *") || !strcmp(p, "int64_t *")) return T_PP;
-    if (strchr(p, '*')) return T_SX;                                     /* pointers: HWND_TOPMOST and MAKEINTRESOURCE values stay what they are */
+    if (strchr(p, '*')) return T_PX;                                     /* pointers: HWND_TOPMOST and MAKEINTRESOURCE values stay what they are */
     if (!strcmp(p, "int64_t") || !strcmp(p, "intptr_t") || !strcmp(p, "long") || !strcmp(p, "ssize_t")) return T_SX;
     if (!strcmp(p, "uint64_t")) return is_pt_fn ? T_PT : T_SX;
     if (!strcmp(p, "uint8_t") || !strcmp(p, "unsigned char") || !strcmp(p, "bool")) return T_M8;
@@ -512,7 +527,7 @@ static int ptype(const char *s, int n, int is_pt_fn) {
     if (!strcmp(p, "int16_t") || !strcmp(p, "short")) return T_S16;
     if (!strcmp(p, "float") || !strcmp(p, "double")) { fprintf(stderr, "w32: floating-point argument not supported (%s)\n", s); return T_PLAIN; }
     if (!strcmp(p, "int") || !strcmp(p, "uint32_t") || !strcmp(p, "int32_t") || !strcmp(p, "unsigned") || !strcmp(p, "long long")) return T_PLAIN;
-    return T_SX;                                                          /* a typedef'd pointer (wndproc, subp, ...) */
+    return T_PX;                                                          /* a typedef'd pointer (wndproc, subp, ...) */
 }
 static void desc_prepare(w32_desc *d, w32_reg *r) {
     if (g_ncv >= 4096) { fprintf(stderr, "w32: too many window-layer functions\n"); _exit(74); }
@@ -564,10 +579,11 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
         uint32_t v = a[s++];
         switch (c->t[i]) {
         case T_PT: x[i] = v | (uint64_t)a[s++] << 32; break;
-        case T_SX: case T_PP: x[i] = W32_SX(v); break;
+        case T_SX: x[i] = W32_SX(v); break;
+        case T_PX: case T_PP: x[i] = W32_PX(v); break;
         case T_M8: x[i] = v & 0xff; break; case T_S8: x[i] = (uint32_t)(int32_t)(int8_t)v; break;
         case T_M16: x[i] = v & 0xffff; break; case T_S16: x[i] = (uint32_t)(int32_t)(int16_t)v; break;
-        default: x[i] = v; if (c->sl[i]) x[i] = W32_SX(v); break;
+        default: x[i] = v; if (c->sl[i]) x[i] = W32_PX(v); break;
         }
         if (c->t[i] == T_PP || c->sl[i]) need = 1;
     }
@@ -579,13 +595,13 @@ uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
             if (c->t[i] == T_PP && x[i]) {
                 int n = c->cnt[i] >= 0 ? (int)(uint32_t)x[c->cnt[i]] : 1; if (n <= 0) continue; if (n > 4096) n = 4096;
                 po[i] = (uint32_t *)(uintptr_t)x[i]; pn[i] = n; pp[i] = ar_get(8u * (uint32_t)n);
-                for (int k = 0; k < n; k++) pp[i][k] = W32_SX(po[i][k]);
+                for (int k = 0; k < n; k++) pp[i][k] = W32_PX(po[i][k]);
                 x[i] = (uint64_t)(uintptr_t)pp[i];
             }
         }
         uint64_t r = CALL16(d->fn, x);
         for (int i = 0; i < c->np; i++) if (po[i]) for (int k = 0; k < pn[i]; k++) {
-            if (pp[i][k] >> 32 && (pp[i][k] >> 32) != 0xffffffffu) once_log(d->name, "%s: a returned pointer above 4 GB (%#llx)", d->name, (unsigned long long)pp[i][k]);
+            if (W32_HI(pp[i][k])) once_log(d->name, "%s: a returned pointer above 4 GB (%#llx)", d->name, (unsigned long long)pp[i][k]);
             po[i][k] = (uint32_t)pp[i][k]; }
         cv_end(&cs);
         x[0] = r; goto ret;
@@ -594,7 +610,7 @@ call:
     x[0] = CALL16(d->fn, x);
 ret:
     switch (c->rt) {
-    case 1: if (x[0] >> 32) once_log(d->name, "%s returned a pointer above 4 GB (%#llx)", d->name, (unsigned long long)x[0]); return (uint32_t)x[0];
+    case 1: if (W32_HI(x[0])) once_log(d->name, "%s returned a pointer above 4 GB (%#llx)", d->name, (unsigned long long)x[0]); return (uint32_t)x[0];
     case 2: return 0;
     case 3: return x[0] & 0xffff;
     case 4: return (uint32_t)(int32_t)(int16_t)x[0];

@@ -10,7 +10,16 @@
 #include <string.h>
 
 typedef uint64_t gp;                         /* an argument, or an address the program can see */
-#define P(x)   ((void *)(uintptr_t)(x))
+#ifdef __aarch64__
+/* arm64 macOS maps nothing below 4 GB: our objects live in a 4 GB-aligned window at d9_lobase instead, and a 32-bit
+   field holds an object's low 32 bits. A program pointer is always above 4 GB there, so a value below 4 GB can only
+   be one of our objects and P() puts it back into the window. */
+extern uint64_t d9_lobase;
+static inline uint64_t d9_p(uint64_t x) { return x && x < 0x100000000ull ? d9_lobase | x : x; }
+#else
+#define d9_p(x) ((uint64_t)(x))
+#endif
+#define P(x)   ((void *)(uintptr_t)d9_p((uint64_t)(x)))
 #define A32(p) ((uint64_t)(uintptr_t)(p))
 uint32_t d9_lo32(const void *p);             /* our own object's address; aborts if it is not below 4 GB */
 #define LO32(p) d9_lo32(p)
@@ -30,8 +39,8 @@ typedef struct { const char *dll, *name; pe2_fn fn; } d9_body;
 #define CO_REF 2
 #define CO_KIND 3
 #define CO_RES 4
-#define PUTOBJ(pp, v) (*(uint64_t *)P(pp) = (uint64_t)(v))
-#define PUTPTR(pp, v) (*(uint64_t *)P(pp) = (uint64_t)(v))
+#define PUTOBJ(pp, v) (*(uint64_t *)P(pp) = d9_p((uint64_t)(v)))
+#define PUTPTR(pp, v) (*(uint64_t *)P(pp) = d9_p((uint64_t)(v)))
 static inline gp RDPTR(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }   /* a pointer field inside a program struct */
 
 void    *lo_alloc(uint32_t size, int zero);       /* below 4 GB: objects and vtables only */

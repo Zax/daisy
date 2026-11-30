@@ -21,7 +21,7 @@ NATIVE(d3d9, Direct3DCreate9, 1) {
     if (!g_d3d_vt) g_d3d_vt = com_vtable("IDirect3D9", D3D9_M, 17);
     if (!MTLCreateSystemDefaultDevice()) { fprintf(stderr, "pe2: no Metal device\n"); return 0; }
     pe2_d3d9_obj = LO32(com_new(g_d3d_vt, 16));
-    return pe2_d3d9_obj;
+    return d9_p(pe2_d3d9_obj);   /* the program's pointer to it (arm64 64-bit: inside the object window) */
 }
 COM(IDirect3D9, QueryInterface, 3) { return 0x80004002; }
 COM(IDirect3D9, AddRef, 1) { return ++((uint32_t *)P(a[0]))[CO_REF]; }

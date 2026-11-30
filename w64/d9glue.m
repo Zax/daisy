@@ -29,8 +29,31 @@ d9_fn d9_find(const char *dll, const char *name) {
    32 bytes; a game that makes a million of them uses 32 MB). */
 static pthread_mutex_t g_lom = PTHREAD_MUTEX_INITIALIZER; static uint8_t *g_lop, *g_loe;
 static uint64_t g_lohint = 0x30000000ull;
+#ifdef __aarch64__
+uint64_t d9_lobase;
+/* the 4 GB window: reserved once (8 GB, trimmed to a 4 GB-aligned 4 GB), made usable 16 MB at a time; the first
+   64 KB stay unmapped so a MAKEINTRESOURCE-sized value is never an object */
+static int lo_window(size_t chunk) {
+    if (!d9_lobase) {
+        uint8_t *r = mmap(0, 2ull << 32, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); if (r == MAP_FAILED) return 0;
+        uint64_t b = ((uint64_t)(uintptr_t)r + 0xffffffffull) & ~0xffffffffull;
+        if (b > (uint64_t)(uintptr_t)r) munmap(r, b - (uint64_t)(uintptr_t)r);
+        munmap((void *)(uintptr_t)(b + (1ull << 32)), (uint64_t)(uintptr_t)r + (2ull << 32) - b - (1ull << 32));
+        d9_lobase = b; g_lohint = 0x10000;
+    }
+    if (g_lohint + chunk >= 0xff000000ull) return 0;
+    uint8_t *m = (uint8_t *)(uintptr_t)(d9_lobase + g_lohint);
+    if (mprotect(m, chunk, PROT_READ | PROT_WRITE)) return 0;
+    g_lohint += chunk; g_lop = m; g_loe = m + chunk; return 1;
+}
+#endif
 void *lo_alloc(uint32_t size, int zero) {
     (void)zero; size = (size + 15) & ~15u; pthread_mutex_lock(&g_lom);
+#ifdef __aarch64__
+    if (!g_lop || g_lop + size > g_loe) {
+        size_t chunk = size > (16u << 20) ? ((size_t)size + 0x3fff) & ~(size_t)0x3fff : 16u << 20;
+        if (!lo_window(chunk)) { fprintf(stderr, "w64: d3d9: no memory left in the object window\n"); abort(); } }
+#else
     if (!g_lop || g_lop + size > g_loe) {
         size_t chunk = size > (16u << 20) ? size : 16u << 20; uint8_t *m = MAP_FAILED;
         for (; g_lohint + chunk < 0xff000000ull; g_lohint += chunk) {
@@ -39,8 +62,13 @@ void *lo_alloc(uint32_t size, int zero) {
             if (m != MAP_FAILED) munmap(m, chunk); m = MAP_FAILED; }
         if (m == MAP_FAILED) { fprintf(stderr, "w64: d3d9: no memory left below 4 GB for objects\n"); abort(); }
         g_lohint += chunk; g_lop = m; g_loe = m + chunk; }
+#endif
     void *r = g_lop; g_lop += size; pthread_mutex_unlock(&g_lom); return r; /* mmap memory is already zero */ }
-uint32_t d9_lo32(const void *p) { if ((uint64_t)(uintptr_t)p > 0xffffffffull) { fprintf(stderr, "w64: d3d9: object %p above 4 GB\n", p); abort(); } return (uint32_t)(uintptr_t)p; }
+uint32_t d9_lo32(const void *p) {
+#ifdef __aarch64__
+    if (p && (uint64_t)(uintptr_t)p - d9_lobase < 0x100000000ull) return (uint32_t)(uintptr_t)p;
+#endif
+    if ((uint64_t)(uintptr_t)p > 0xffffffffull) { fprintf(stderr, "w64: d3d9: object %p above 4 GB\n", p); abort(); } return (uint32_t)(uintptr_t)p; }
 char *lo_strdup(const char *s) { size_t n = strlen(s) + 1; return memcpy(lo_alloc((uint32_t)n, 1), s, n); }
 gp pages_alloc(uint32_t size) { void *m = mmap(0, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); return m == MAP_FAILED ? 0 : (gp)(uintptr_t)m; }
 void pages_free(gp addr, uint32_t size) { if (addr) munmap((void *)(uintptr_t)addr, size); }
@@ -53,7 +81,8 @@ uint32_t com_vtable(const char *iface, const char *const *methods, uint32_t n) {
 }
 void *com_new(uint32_t vtbl, uint32_t size) {
     uint32_t *o = lo_alloc(size < 24 ? 24 : size + 8, 1);
-    o[0] = vtbl; o[CO_REF] = 1;     /* o[1] stays 0: the vtable pointer is 64 bits */
+    o[0] = vtbl; o[CO_REF] = 1;     /* o[1] is the high half of the 64-bit vtable pointer (0, or the arm64 window's) */
+    o[1] = (uint32_t)(d9_p(vtbl) >> 32);
     return o;
 }
 

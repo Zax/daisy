@@ -1412,7 +1412,12 @@ class Disc64:
         work, img, base = [start], self.pe.img, self.pe.base
         while work:
             rva = work.pop()
-            while self.in_code(rva) and rva not in self.insns and (end is None or rva < end):
+            while self.in_code(rva) and (end is None or rva < end):
+                if rva in self.insns:
+                    # already decoded (reached earlier from a call or lea): descent stops here, but the sweep goes on
+                    # past it, or the cases of a jump table after it are never decoded (a WndProc reached by its lea)
+                    if end is None: break
+                    rva += self.insns[rva].size; continue
                 try:
                     i = next(self.cs.disasm(bytes(img[rva:rva + 16]), rva + base, 1))
                 except StopIteration:

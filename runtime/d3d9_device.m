@@ -100,8 +100,8 @@ static void vtables(void) {
 res *res_new(int kind) {
     vtables();
     res *r = calloc(1, sizeof *r); r->kind = kind; r->ref = 1;
-    uint32_t *o = lo_alloc(32, 1);
-    o[0] = g_vt[kind]; o[CO_REF] = 1; uint64_t p = (uint64_t)(uintptr_t)r; memcpy(o + CO_RES, &p, 8); o[CO_KIND] = kind;
+    uint32_t *o = com_new(g_vt[kind], 32);   /* com_new writes the whole vtable pointer (64 bits in the 64-bit build) */
+    uint64_t p = (uint64_t)(uintptr_t)r; memcpy(o + CO_RES, &p, 8); o[CO_KIND] = kind;
     r->obj = LO32(o);
     return r;
 }
