@@ -300,9 +300,17 @@ static int pipe_is(int fd) { return fd >= 0 && fd < 0x10000 - 0x100 && g_pp[fd].
 static void pipe_addr(const char *nm, struct sockaddr_un *a, char *key) {
     uint64_t h = 0xcbf29ce484222325ull; for (const char *q = nm; *q; q++) { int c = *q == '/' ? '\\' : tolower((unsigned char)*q); h ^= (uint8_t)c; h *= 0x100000001b3ull; }
     snprintf(key, 24, "%016llx", (unsigned long long)h);
-    memset(a, 0, sizeof *a); a->sun_family = AF_UNIX; snprintf(a->sun_path, sizeof a->sun_path, "/tmp/daisy-pipe-%u-%s", (unsigned)getuid(), key);
+    /* the per-user temporary folder (mode 0700, owned by this user), not the shared /tmp: another user on the Mac
+       could otherwise bind a pipe's name first and serve, or read, what the program sends through it */
+    static char dir[160]; if (!dir[0] && !confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) snprintf(dir, sizeof dir, "%s/", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    memset(a, 0, sizeof *a); a->sun_family = AF_UNIX; snprintf(a->sun_path, sizeof a->sun_path, "%sdaisy-pipe-%s", dir, key);
 }
-static int pipe_try(const struct sockaddr_un *a) { int t = socket(AF_UNIX, SOCK_STREAM, 0); if (t < 0) return -1; if (connect(t, (const struct sockaddr *)a, sizeof *a)) { close(t); return -1; } return t; }
+static int pipe_try(const struct sockaddr_un *a) {
+    int t = socket(AF_UNIX, SOCK_STREAM, 0); if (t < 0) return -1;
+    if (connect(t, (const struct sockaddr *)a, sizeof *a)) { close(t); return -1; }
+    uid_t u; gid_t g; if (getpeereid(t, &u, &g) || u != getuid()) { close(t); return -1; }   /* only our own user serves a pipe */
+    return t;
+}
 static void pipe_ev(uint64_t *ov) { if (ov[3]) w_KERNEL32_SetEvent((sobj *)ov[3]); }
 static uint64_t pipe_open(const char *nm) {
     struct sockaddr_un a; char key[24]; pipe_addr(nm, &a, key);
