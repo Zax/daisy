@@ -47,6 +47,23 @@ K(IsThreadAFiber, int, void) { return CURF != 0; }
 /* ---- processors and memory */
 static int ncpu(void) { int n = 1; size_t z = sizeof n; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); return n > 64 ? 64 : n; }
 K(GetNumaHighestNodeNumber, int, uint32_t *n) { *n = 0; return 1; }
+#ifndef DAISY_W32   /* the 32-bit runtime has its own (runtime/sys_more.c) */
+/* activation contexts (side-by-side manifests): there is one context, the program's own, and it is always active */
+K(CreateActCtxW, uint64_t, const void *c) { return 0xac70; }
+K(CreateActCtxA, uint64_t, const void *c) { return 0xac70; }
+K(ActivateActCtx, int, uint64_t h, uint64_t *cookie) { if (cookie) *cookie = 1; return 1; }
+K(DeactivateActCtx, int, uint32_t fl, uint64_t cookie) { return 1; }
+K(ReleaseActCtx, void, uint64_t h) { }
+K(AddRefActCtx, void, uint64_t h) { }
+K(GetCurrentActCtx, int, uint64_t *h) { if (h) *h = 0; return 1; }
+K(ZombifyActCtx, int, uint64_t h) { return 1; }
+K(QueryActCtxW, int, uint32_t fl, uint64_t h, void *sub, uint32_t cls, void *buf, uint64_t n, uint64_t *need) {
+    if (cls != 1) { err(1168); return 0; }           /* ERROR_NOT_FOUND: no manifest data to report */
+    if (need) *need = 16;
+    if (n < 16 || !buf) { err(122); return 0; }      /* ActivationContextBasicInformation: { handle, flags } */
+    memset(buf, 0, 16); return 1;
+}
+#endif
 K(GetNumaNodeProcessorMask, int, uint8_t n, uint64_t *m) { if (n) { err(87); return 0; } int c = ncpu(); *m = c == 64 ? ~0ull : (1ull << c) - 1; return 1; }
 K(GetNumaNodeProcessorMaskEx, int, uint16_t n, uint64_t *m) { m[0] = m[1] = 0; return w_KERNEL32_GetNumaNodeProcessorMask((uint8_t)n, m); }
 K(GetNumaProcessorNode, int, uint8_t p, uint8_t *o) { *o = p < ncpu() ? 0 : 0xff; return p < ncpu(); }
@@ -77,7 +94,8 @@ static int numfmt(const uint16_t *v, uint16_t *o, int n, const char *pre) { uint
 K(GetNumberFormatEx, int, void *l, uint32_t f, const uint16_t *v, void *fm, uint16_t *o, int n) { return numfmt(v, o, n, ""); }
 K(GetCurrencyFormatEx, int, void *l, uint32_t f, const uint16_t *v, void *fm, uint16_t *o, int n) { return numfmt(v, o, n, "$"); }
 K(ReplaceFileW, int, const uint16_t *a, const uint16_t *b, const uint16_t *bak, uint32_t f, void *x, void *y) { H int (*mv)(const uint16_t *, const uint16_t *, uint32_t) = w64_native_fn("KERNEL32.dll", "MoveFileExW"); if (bak) mv(a, bak, 1); return mv(b, a, 1); }
-K(GlobalReAlloc, void *, void *p, uint64_t n, uint32_t f) { return realloc(p, n); }
+void *w64_rezero(void *p, uint64_t n, int zero), *w64_zslack(void *q, uint64_t n);
+K(GlobalReAlloc, void *, void *p, uint64_t n, uint32_t f) { if (f & 0x80) return p; return w64_rezero(p, n, f & 0x40); }   /* GMEM_MODIFY: flags only; GMEM_ZEROINIT clears the growth */
 K(lstrcpynW, uint16_t *, uint16_t *d, const uint16_t *s, int n) { int i = 0; for (; i < n - 1 && s[i]; i++) d[i] = s[i]; if (n > 0) d[i] = 0; return d; }
 /* ---- timer queues and thread-pool work */
 typedef struct { H void (*f)(void *, uint8_t); void *a; uint32_t due, per; volatile int dead; } tmr;
@@ -199,7 +217,9 @@ W64(IMM32, ImmSetConversionStatus, int, void *c, uint32_t a, uint32_t b) { retur
 W64(IMM32, ImmSetOpenStatus, int, void *c, int o) { return 1; }
 W64(IMM32, ImmDisableTextFrameService, int, uint32_t t) { return 1; }
 /* I/O here completes before the call returns: the OVERLAPPED holds status (Internal) and bytes (InternalHigh) */
-K(GetOverlappedResult, int, void *h, uint64_t *o, uint32_t *n, int w) { if (!o) { err(87); return 0; } if (n) *n = (uint32_t)o[1]; if (o[0] == 0x103) { err(996); return 0; } if (o[0]) { err((uint32_t)o[0]); return 0; } return 1; }
+void w64_sleep_ms(uint32_t ms);
+/* bWait: a connect or read still pending on its helper thread (named pipes) is waited for */
+K(GetOverlappedResult, int, void *h, uint64_t *o, uint32_t *n, int w) { if (!o) { err(87); return 0; } while (w && __atomic_load_n(&o[0], __ATOMIC_ACQUIRE) == 0x103) w64_sleep_ms(1); if (n) *n = (uint32_t)o[1]; if (o[0] == 0x103) { err(996); return 0; } if (o[0]) { err((uint32_t)o[0]); return 0; } return 1; }
 K(GetOverlappedResultEx, int, void *h, uint64_t *o, uint32_t *n, uint32_t t, int a) { return w_KERNEL32_GetOverlappedResult(h, o, n, t != 0); }
 K(CreateProcessA, int, const char *a, char *c, void *pa, void *ta, int i, uint32_t f, void *e, const char *d, void *si, void *pi) { err(2); return 0; }   /* no Windows programs are started from here */
 K(DebugActiveProcess, int, uint32_t p) { err(5); return 0; }
@@ -223,8 +243,7 @@ W64(HID, HidP_GetValueCaps, uint32_t, int t, void *c, uint16_t *n, void *p) { if
 #include <malloc/malloc.h>
 K(LocalReAlloc, void *, void *p, uint64_t n, uint32_t f) {
     if (f & 0x80) return p;                                   /* LMEM_MODIFY: flags only */
-    uint64_t old = p ? malloc_size(p) : 0; void *q = realloc(p, n ? n : 1);
-    if (q && (f & 0x40) && n > old) memset((uint8_t *)q + old, 0, n - old); return q;
+    void *w64_rezero(void *, uint64_t, int); return w64_rezero(p, n, f & 0x40);   /* clears from the old requested size: see w64_zslack */
 }
 K(LocalSize, uint64_t, void *p) { return p ? malloc_size(p) : 0; }
 K(SetConsoleCP, int, uint32_t c) { return 1; }
@@ -268,6 +287,7 @@ W64(uiautomationcore, UiaLookupId, int, int type, const void *guid) { return 0; 
 W64(user32, SetWindowsHookExA, void *, int i, void *f, void *m, uint32_t t) { return (void *)1; }
 W64(user32, GetThreadDpiAwarenessContext, void *, void) { return (void *)(intptr_t)-4; }   /* PER_MONITOR_AWARE_V2 */
 W64(user32, IsValidDpiAwarenessContext, int, void *c) { return 1; }
+W64(gdi32, GetTextCharsetInfo, int, void *dc, void *sig, uint32_t f) { if (sig) memset(sig, 0, 24); return 0; }   /* ANSI_CHARSET */
 W64(user32, AreDpiAwarenessContextsEqual, int, void *a, void *b) { return a == b; }
 W64(kernel32, SetThreadLocale, int, uint32_t l) { return 1; }   /* one locale (English, US): GetThreadLocale stays 0x409 */
 W64(user32, GetAwarenessFromDpiAwarenessContext, int, void *c) { return 2; }
@@ -281,3 +301,43 @@ W64(oleaut32, LoadTypeLib, uint32_t, const uint16_t *f, void **o) { if (o) *o = 
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native ro_oa161 = {"oleaut32.dll", "#161", (void *)w_oleaut32_LoadTypeLib};
 /* COM calls never cross apartments here, so there is no message filter to keep */
 W64(ole32, CoRegisterMessageFilter, uint32_t, void *n, void **o) { if (o) *o = 0; return 0; }
+
+/* A memory IStream: SHCreateMemStream (WinMerge reads its resources through one) and CreateStreamOnHGlobal.
+   The stream owns a growing copy; an HGLOBAL passed in is copied, not shared. */
+typedef struct { void **vt; int32_t ref; uint8_t *p; uint64_t n, cap, pos; } mstrm;
+static int ms_grow(mstrm *m, uint64_t need) { if (need <= m->cap) return 1; uint64_t c = m->cap ? m->cap : 256; while (c < need) c *= 2; uint8_t *q = realloc(m->p, c); if (!q) return 0; memset(q + m->cap, 0, c - m->cap); m->p = q; m->cap = c; return 1; }
+static WINAPI64 uint32_t ms_qi(mstrm *m, const uint8_t *iid, void **o) { uint32_t d = *(const uint32_t *)iid; if (d == 0 || d == 0xc || d == 0x0c733a30) { m->ref++; *o = m; return 0; } *o = 0; return 0x80004002u; }
+static WINAPI64 uint32_t ms_addref(mstrm *m) { return (uint32_t)__atomic_add_fetch(&m->ref, 1, __ATOMIC_SEQ_CST); }
+static WINAPI64 uint32_t ms_release(mstrm *m) { int32_t r = __atomic_sub_fetch(&m->ref, 1, __ATOMIC_SEQ_CST); if (r <= 0) { free(m->p); free(m); return 0; } return (uint32_t)r; }
+static WINAPI64 uint32_t ms_read(mstrm *m, void *b, uint32_t cb, uint32_t *got) { uint64_t k = m->pos < m->n ? m->n - m->pos : 0; if (k > cb) k = cb; memcpy(b, m->p + m->pos, k); m->pos += k; if (got) *got = (uint32_t)k; return k < cb ? 1 : 0; }   /* S_FALSE when short */
+static WINAPI64 uint32_t ms_write(mstrm *m, const void *b, uint32_t cb, uint32_t *put) { if (!ms_grow(m, m->pos + cb)) return 0x8007000eu; memcpy(m->p + m->pos, b, cb); m->pos += cb; if (m->pos > m->n) m->n = m->pos; if (put) *put = cb; return 0; }
+static WINAPI64 uint32_t ms_seek(mstrm *m, int64_t off, uint32_t from, uint64_t *np) { int64_t base = from == 0 ? 0 : from == 1 ? (int64_t)m->pos : from == 2 ? (int64_t)m->n : -1; if (base < 0) return 0x80030001u; if (base + off < 0) return 0x80030019u; m->pos = (uint64_t)(base + off); if (np) *np = m->pos; return 0; }
+static WINAPI64 uint32_t ms_setsize(mstrm *m, uint64_t n) { if (!ms_grow(m, n)) return 0x8007000eu; if (n < m->n) memset(m->p + n, 0, m->n - n); m->n = n; return 0; }
+static WINAPI64 uint32_t ms_copyto(mstrm *m, void **dst, uint64_t cb, uint64_t *rd, uint64_t *wr) {
+    uint64_t k = m->pos < m->n ? m->n - m->pos : 0; if (k > cb) k = cb; uint32_t w = 0;
+    WINAPI64 uint32_t (*wf)(void *, const void *, uint32_t, uint32_t *) = ((void **)*dst)[4]; uint32_t hr = GCALL(uint32_t, wf, 4, (void *)dst, (const void *)(m->p + m->pos), (uint32_t)k, &w);   /* dst->Write */
+    m->pos += k; if (rd) *rd = k; if (wr) *wr = w; return hr; }
+static WINAPI64 uint32_t ms_ok(void) { return 0; }
+static WINAPI64 uint32_t ms_nolock(void) { return 0x80030100u; }   /* STG_E_INVALIDFUNCTION: no region locks */
+static WINAPI64 uint32_t ms_stat(mstrm *m, uint8_t *st, uint32_t flag) { (void)flag; memset(st, 0, 80); *(uint32_t *)(st + 8) = 2; *(uint64_t *)(st + 16) = m->n; *(uint32_t *)(st + 48) = 2; return 0; }   /* STGTY_STREAM, STGM_READWRITE */
+static WINAPI64 uint32_t ms_clone(mstrm *m, void **o);
+static void *ms_vt[] = {ms_qi, ms_addref, ms_release, ms_read, ms_write, ms_seek, ms_setsize, ms_copyto, ms_ok, ms_ok, ms_nolock, ms_nolock, ms_stat, ms_clone};
+static mstrm *ms_new(const void *b, uint64_t n) { mstrm *m = calloc(1, sizeof *m); if (!m) return 0; m->vt = ms_vt; m->ref = 1; if (n && (!ms_grow(m, n) || (memcpy(m->p, b, n), 0))) { free(m); return 0; } m->n = n; return m; }
+static WINAPI64 uint32_t ms_clone(mstrm *m, void **o) { mstrm *c = ms_new(m->p, m->n); if (!c) return 0x8007000eu; c->pos = m->pos; *o = c; return 0; }
+W64(SHLWAPI, SHCreateMemStream, void *, const void *b, uint32_t n) { return ms_new(b, b ? n : 0); }
+W64(ole32, CreateStreamOnHGlobal, uint32_t, void *h, int del, void **o) {
+    (void)del;   /* an HGLOBAL is the malloc block itself (GlobalLock is the identity); its allocated size is the best length known */
+    mstrm *m = h ? ms_new(h, malloc_size(h)) : ms_new(0, 0); if (!m) return 0x8007000eu; *o = m; return 0; }
+/* the ANSI path and span helpers (a WinMerge comparison asks for them) */
+W64(SHLWAPI, PathAddBackslashA, char *, char *p) { size_t n = strlen(p); if (n + 1 >= 260) return 0; if (!n || p[n - 1] != '\\') { p[n] = '\\'; p[n + 1] = 0; n++; } return p + n; }
+W64(SHLWAPI, PathAddBackslashW, uint16_t *, uint16_t *p) { size_t n = 0; while (p[n]) n++; if (n + 1 >= 260) return 0; if (!n || p[n - 1] != '\\') { p[n] = '\\'; p[n + 1] = 0; n++; } return p + n; }
+W64(SHLWAPI, PathRemoveFileSpecA, int, char *p) {
+    char *l = 0; for (char *q = p; *q; q++) if (*q == '\\' || *q == '/') l = q; if (!l) { int had = *p != 0; *p = 0; return had; }
+    if (l == p || (l == p + 2 && p[1] == ':')) { if (!l[1]) return 0; l[1] = 0; return 1; }   /* keep the root's backslash */
+    *l = 0; return 1;
+}
+W64(SHLWAPI, StrSpnA, int, const char *s, const char *set) { return (int)strspn(s, set); }
+W64(SHLWAPI, StrCSpnA, int, const char *s, const char *set) { return (int)strcspn(s, set); }
+W64(SHLWAPI, StrIsIntlEqualA, int, int cs, const char *a, const char *b, int n) { return n < 0 ? (cs ? strcmp(a, b) : strcasecmp(a, b)) == 0 : (cs ? strncmp(a, b, n) : strncasecmp(a, b, n)) == 0; }
+W64(SHLWAPI, StrIsIntlEqualW, int, int cs, const uint16_t *a, const uint16_t *b, int n) {
+    for (int i = 0; n < 0 || i < n; i++) { uint16_t x = a[i], y = b[i]; if (!cs) { if (x >= 'A' && x <= 'Z') x += 32; if (y >= 'A' && y <= 'Z') y += 32; } if (x != y) return 0; if (!x) return 1; } return 1; }

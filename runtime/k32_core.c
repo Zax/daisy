@@ -145,10 +145,14 @@ NATIVE(kernel32, VirtualQuery, 3) {
     pthread_mutex_lock(&g_vl); resv *r = resv_find(a[0]); pthread_mutex_unlock(&g_vl);
     m[0] = page; m[1] = r ? r->base : page; m[2] = 4;
     m[3] = r ? r->base + r->size - page : 0x1000; m[4] = 0x1000; m[5] = 4; m[6] = 0x20000;
+    { int pe2_view_find(uint32_t addr, uint32_t *base, uint32_t *size); uint32_t vb, vs;
+      if (!r && pe2_view_find(a[0], &vb, &vs)) { m[1] = vb; m[3] = vb + vs - page; m[6] = 0x40000; } }   /* MEM_MAPPED */
     /* inside a module image: its allocation base is the module handle (Delphi finds a class's module this way) */
     extern const pe2_modreg pe2_modules[];
     for (const pe2_modreg *mr = pe2_modules; mr->name; mr++)
         if (a[0] - mr->desc->base < mr->size) { m[1] = mr->desc->base; m[2] = 0x80; m[3] = ((mr->desc->base + mr->size + 0xfff) & ~0xfffu) - page; m[5] = 0x80; m[6] = 0x1000000; break; }
+    { uint32_t hb = r ? 0 : pe2_module_of_host(a[0]);   /* rewritten code: reported as part of its module's image */
+      if (hb) { m[1] = hb; m[2] = 0x80; m[3] = 0x1000; m[5] = 0x20; m[6] = 0x1000000; } }
     return 28;
 }
 NATIVE(kernel32, VirtualLock, 2) { return 1; }
@@ -402,7 +406,34 @@ NATIVE(kernel32, GetThreadId, 1) { if (a[0] == 0xfffffffeu) return *teb32(TEB_TI
 NATIVE(kernel32, GetCurrentProcess, 0) { return 0xffffffff; }
 NATIVE(kernel32, GetCurrentProcessId, 0) { return (uint32_t)getpid(); }
 NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) sched_yield(); else usleep(a[0] * 1000); return 0; }
-NATIVE(kernel32, SleepEx, 2) { if (a[0] == 0) sched_yield(); else usleep(a[0] * 1000); return 0; }
+/* APCs: a routine queued for this thread (ReadFileEx/WriteFileEx completions, QueueUserAPC on itself) runs when the
+   thread next waits alertably, as on Windows. TrackMania Nations Forever reads its packs with ReadFileEx and waits in
+   SleepEx; without these its completion never came and it logged "ReadAll failed" forever. */
+static __thread struct { uint32_t fn, arg[3], n; } t_apc[256]; static __thread uint32_t t_napc;
+int pe2_apc_queue(uint32_t fn, const uint32_t *arg, uint32_t n) {
+    if (t_napc >= 256) return 0;
+    t_apc[t_napc].fn = fn; t_apc[t_napc].n = n; for (uint32_t i = 0; i < n && i < 3; i++) t_apc[t_napc].arg[i] = arg[i];
+    t_napc++; return 1;
+}
+int pe2_apc_run(void) {          /* runs every queued routine; 1 when any ran (the wait then returns WAIT_IO_COMPLETION) */
+    if (!t_napc) return 0;
+    while (t_napc) {
+        uint32_t fn = t_apc[0].fn, n = t_apc[0].n, arg[3]; memcpy(arg, t_apc[0].arg, sizeof arg);
+        memmove(&t_apc[0], &t_apc[1], (t_napc - 1) * sizeof t_apc[0]); t_napc--;
+        pe2_callback(fn, arg, n);   /* a routine may queue more: the loop runs those too */
+    }
+    return 1;
+}
+NATIVE(kernel32, SleepEx, 2) {
+    if (a[1] && pe2_apc_run()) return 0xc0;
+    if (a[0] == 0) sched_yield(); else if (a[0] != 0xffffffffu || !a[1]) usleep(a[0] == 0xffffffffu ? 1000000 : a[0] * 1000);
+    else while (!pe2_apc_run()) usleep(1000);   /* INFINITE and alertable: until a routine runs */
+    return a[1] && pe2_apc_run() ? 0xc0 : 0;
+}
+NATIVE(kernel32, QueueUserAPC, 3) {   /* (fn, thread, data): this thread only; another thread's queue is not reachable here */
+    if (a[1] != 0xfffffffeu && n_kernel32_GetThreadId((uint32_t[]){a[1]}) != *teb32(TEB_TID)) { set_last_error(50); return 0; }
+    return pe2_apc_queue(a[0], &a[2], 1);
+}
 NATIVE(kernel32, SwitchToThread, 0) { sched_yield(); return 1; }
 NATIVE(kernel32, DuplicateHandle, 7) {
     uint32_t src = a[1];
@@ -418,8 +449,17 @@ NATIVE(kernel32, CloseHandle, 1) {
 }
 
 /* ---------------- process ---------------- */
-NATIVE(kernel32, ExitProcess, 1) { fflush(0); if (trace()) fprintf(stderr, "pe2: ExitProcess(%u)\n", a[0]); _exit(a[0]); }
-NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) _exit(a[1]); return 0; }
+/* A program that quits on its own says nothing; with PE2_TRACE each way out names the code that took it (a[-1] is
+   the caller's return address). The C library's exit() names its own caller and sets this first. */
+__thread int pe2_exit_named;
+static void exit_said(const char *how, uint32_t code, uint32_t ret) {
+    if (!trace()) return;
+    if (pe2_exit_named) { fprintf(stderr, "pe2: %s(%u)\n", how, code); return; }
+    char where[160]; pe2_describe_code(ret, where, sizeof where);
+    fprintf(stderr, "pe2: %s(%u) called from %s\n", how, code, where);
+}
+NATIVE(kernel32, ExitProcess, 1) { fflush(0); exit_said("ExitProcess", a[0], a[-1]); fflush(0); _exit(a[0]); }
+NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) { exit_said("TerminateProcess", a[1], a[-1]); fflush(0); _exit(a[1]); } return 0; }
 NATIVE(kernel32, CreateProcessA, 10) { set_last_error(2); return 0; }
 NATIVE(kernel32, CreateProcessW, 10) { set_last_error(2); return 0; }
 NATIVE(kernel32, OpenProcess, 3) { if (a[2] == (uint32_t)getpid()) return 0xffffffffu; set_last_error(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
@@ -465,7 +505,15 @@ NATIVE(kernel32, GetComputerNameA, 2) { strcpy(P(a[0]), "MAC"); *(uint32_t *)P(a
 static const char *g_env[64] = {"ALLUSERSPROFILE=C:\\Documents and Settings\\All Users", "COMPUTERNAME=MAC",
     "NUMBER_OF_PROCESSORS=4", "OS=Windows_NT", "PATH=C:\\WINDOWS\\system32;C:\\WINDOWS", "PROCESSOR_ARCHITECTURE=x86",
     "SystemDrive=C:", "SystemRoot=C:\\WINDOWS", "TEMP=C:\\TEMP", "TMP=C:\\TEMP", "USERNAME=Player",
-    "USERPROFILE=C:\\Documents and Settings\\Player", "windir=C:\\WINDOWS", 0};
+    "USERPROFILE=C:\\Documents and Settings\\Player", "windir=C:\\WINDOWS",
+    /* every Windows session has these, and programs use them without checking: LOVE turns getenv("APPDATA") straight
+       into a string and read a null pointer. Same folders SHGetFolderPath gives (runtime/win_misc.c). */
+    "APPDATA=C:\\Documents and Settings\\Player\\Application Data",
+    "LOCALAPPDATA=C:\\Documents and Settings\\Player\\Local Settings\\Application Data",
+    "HOMEDRIVE=C:", "HOMEPATH=\\Documents and Settings\\Player", "ProgramFiles=C:\\Program Files",
+    "CommonProgramFiles=C:\\Program Files\\Common Files", "PUBLIC=C:\\Documents and Settings\\All Users",
+    "ProgramData=C:\\Documents and Settings\\All Users\\Application Data", "ComSpec=C:\\WINDOWS\\system32\\cmd.exe",
+    "PATHEXT=.COM;.EXE;.BAT;.CMD", 0};
 static int env_find(const char *k) {
     size_t n = strlen(k);
     for (int i = 0; g_env[i]; i++) if (!strncasecmp(g_env[i], k, n) && g_env[i][n] == '=') return i;
@@ -611,7 +659,7 @@ NATIVE(kernel32, RtlUnwind, 4) {
         f = ((uint32_t *)P(f))[0];
         *teb32(TEB_SEH) = f;
     }
-    return 0;
+    return a[3];                        /* as on Windows: eax = ReturnValue when RtlUnwind comes back */
 }
 NATIVE(kernel32, SetUnhandledExceptionFilter, 1) { return 0; }
 NATIVE(kernel32, UnhandledExceptionFilter, 1) { return 1; }
@@ -794,7 +842,12 @@ NATIVE(kernel32, lstrcpynA, 3) { if (a[2]) { strncpy(P(a[0]), P(a[1]), a[2] - 1)
 NATIVE(kernel32, lstrcatA, 2) { strcat(P(a[0]), P(a[1])); return a[0]; }
 NATIVE(kernel32, lstrcmpA, 2) { int r = strcmp(P(a[0]), P(a[1])); return r < 0 ? 0xffffffff : r > 0; }
 NATIVE(kernel32, lstrcmpiA, 2) { int r = strcasecmp(P(a[0]), P(a[1])); return r < 0 ? 0xffffffff : r > 0; }
-NATIVE(kernel32, OutputDebugStringW, 1) { return 0; }
+/* Qt sends its fatal messages here when the program has no console: without them an abort() says nothing */
+NATIVE(kernel32, OutputDebugStringW, 1) {
+    if (!a[0] || !trace()) return 0;
+    char *u = w2u(P(a[0])); if (u) { fprintf(stderr, "dbg: %s%s", u, *u && u[strlen(u) - 1] == '\n' ? "" : "\n"); free(u); }
+    return 0;
+}
 NATIVE(kernel32, GetTickCount64, 0) { return mono_ns() / 1000000; }
 NATIVE(kernel32, QueryDepthSList, 1) { return 0; }
 
@@ -841,9 +894,9 @@ NATIVE(shlwapi, PathRemoveFileSpecA, 1) {
     *e = 0; return 1;
 }
 
-/* ---- the Ex waits (alertable: no APCs here, so they wait as the plain forms do) and timer queues ---- */
-NATIVE(kernel32, WaitForSingleObjectEx, 3) { return n_kernel32_WaitForSingleObject(a); }
-NATIVE(kernel32, WaitForMultipleObjectsEx, 5) { return wait_many(a[0], P(a[1]), a[2], a[3]); }
+/* ---- the Ex waits (alertable: queued APCs run first and the wait returns WAIT_IO_COMPLETION) and timer queues ---- */
+NATIVE(kernel32, WaitForSingleObjectEx, 3) { if (a[2] && pe2_apc_run()) return 0xc0; return n_kernel32_WaitForSingleObject(a); }
+NATIVE(kernel32, WaitForMultipleObjectsEx, 5) { if (a[4] && pe2_apc_run()) return 0xc0; return wait_many(a[0], P(a[1]), a[2], a[3]); }
 /* CreateTimerQueueTimer: a thread per timer, as timeSetEvent does: due time, then the period (0 = once). The callback is
    WAITORTIMERCALLBACK(param, TRUE). */
 static void *tq_main(void *x) {

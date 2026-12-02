@@ -5,20 +5,33 @@ import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the fol
 import sys, os, re, subprocess, json, glob, struct, shutil
 src, out = sys.argv[1], sys.argv[2]; SKIP = ('unins', 'crash', 'redist', 'setup', 'vcredist', 'dxsetup', 'prereq', 'dotnet', 'launcher', 'config', 'updater', 'server', 'editor', 'helper', 'touchup', 'start_protected_game', 'easyanticheat', 'eac_', 'battleye', 'beservice', '_be.exe')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import anticheat
+def inno_head(g, n=32 << 20):
+    try:
+        with open(g, 'rb') as h: return b'Inno Setup Setup Data' in h.read(n)
+    except OSError: return False
 def unpack(f, d, depth=0):
     os.makedirs(d, exist_ok=True); head = open(f, 'rb').read(4 << 20)
     if b'Inno Setup' in open(f, 'rb').read():
         r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'inno.py'), f, d], capture_output=True, text=True)
-        if r.returncode: sys.exit((r.stderr or r.stdout).strip()[-300:])
-        return
+        if not r.returncode: return
+        # not one after all: a self-extracting archive that stores an Inno installer uncompressed also holds the
+        # text (TrackMania Nations Forever), so the general unpackers below get their turn
+        inno_err = (r.stderr or r.stdout).strip()[-300:]
+    else: inno_err = ''
     for c in [['7zz', 'x', '-y', '-o' + d, f], ['/usr/bin/tar', '-xf', f, '-C', d], ['unshield', '-d', d, 'x', f]]:
         if not shutil.which(c[0]): continue
         shutil.rmtree(d); os.makedirs(d)
         if subprocess.run(c, capture_output=True).returncode == 0 and os.listdir(d): break
-    else: sys.exit('cannot unpack ' + f)
+    else: sys.exit(inno_err or 'cannot unpack ' + f)
     if depth < 2:   # an archive or a first-stage installer may hold the real one
         for g in glob.glob(d + '/**/*', recursive=True):
             if g.lower().endswith(('.msi', '.cab', '.7z', '.zip', '.rar')) and os.path.getsize(g) > 20e6 and not exes(d): unpack(g, g + '_x', depth + 1)
+            # a self-extracting archive around an Inno Setup installer (TrackMania Nations Forever): the inner
+            # installer is skipped as a setup program, so it is unpacked here instead of being run
+            # The marker sits in the setup data right after the small loader program, so the head of the file is
+            # read, whatever its size: TMNF's inner installer is far larger than the 64 MB this used to stop at, so
+            # it was never unpacked and the outer setup program was converted and run instead
+            elif g.lower().endswith('.exe') and inno_head(g): unpack(g, g + '_x', depth + 1)
 def pe(f):
     try:
         with open(f, 'rb') as h: b = h.read(4096)
@@ -79,11 +92,57 @@ def clr(x):   # a .NET assembly: its PE has a CLR runtime header (data directory
     except Exception: return False
 # .NET and Unity Mono programs compile their code while running (a JIT); DAISY rewrites code ahead of time, so the app
 # it made started and did nothing (HandBrake). Say so instead.
+def netbundle(x):   # a single-file .NET app: the apphost carries the bundle marker (SHA-256 of ".net core bundle")
+    try:
+        with open(x, 'rb') as h: return bytes.fromhex('8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae') in h.read(8 << 20)
+    except Exception: return False
 if clr(g) or os.path.exists(os.path.splitext(g)[0] + '.runtimeconfig.json') or os.path.exists(f + '/hostfxr.dll') \
-        or clr(os.path.splitext(g)[0] + '.dll'):
+        or clr(os.path.splitext(g)[0] + '.dll') or netbundle(g):
     sys.exit(f'{os.path.basename(g)} is a .NET program, which makes its code while it runs; DAISY cannot rewrite it ahead of time')
 if os.path.exists(f + '/UnityPlayer.dll') and not os.path.exists(f + '/GameAssembly.dll') and os.path.isdir(f + '/MonoBleedingEdge'):
     sys.exit(f'{os.path.basename(g)} is a Unity Mono game, which makes its code while it runs; DAISY cannot rewrite it ahead of time')
+# A 32-bit program its own launcher script starts from a sub-folder (AssaultCube's assaultcube.bat at the top runs
+# "bin_win32\\ac_client.exe"): the game runs from the script's folder and reads its data from there ("could not find
+# core textures ... run AssaultCube from the parent of the bin directory"). That folder becomes the game's, so its
+# data comes along and is the working folder; build.py finds the program below it by name.
+if b == 32:
+    for bat in sorted(glob.glob(out + '/*.bat') + glob.glob(out + '/*.cmd') + glob.glob(out + '/*/*.bat') + glob.glob(out + '/*/*.cmd')):
+        r0 = os.path.dirname(bat); rel = os.path.relpath(g, r0)
+        if rel.startswith('..') or os.sep not in rel: continue
+        try: txt = open(bat, 'rb').read(65536).decode('latin-1').lower().replace('/', '\\')
+        except OSError: continue
+        if rel.lower().replace(os.sep, '\\') in txt: f = top = r0; break
 if f.replace('\\', '/').endswith('Binaries/Win64'): top = os.path.dirname(os.path.dirname(os.path.dirname(f))); eng = 'Unreal'
 elif os.path.exists(f + '/UnityPlayer.dll'): eng = 'Unity IL2CPP' if os.path.exists(f + '/GameAssembly.dll') else 'Unity Mono (makes code while running: not supported)'
+# DirectX helper libraries (D3DX, D3DCompiler, XInput, X3DAudio, XAudio2, XACT) are not part of Windows: a game's
+# installer carries Microsoft's redistributable cabinets and runs DXSETUP, which DAISY skips. A library the program
+# imports that is missing beside it is taken out of the game's own cabinet for its CPU (TrackMania Nations Forever:
+# d3dx9_30.dll from Apr2006_d3dx9_30_x86.cab; without it its shaders and textures never loaded), and is then
+# rewritten like any library the game ships.
+def pe_imports(x):
+    try:
+        with open(x, 'rb') as h: d = h.read()
+        pe = struct.unpack_from('<I', d, 0x3c)[0]; o = pe + 24; is64 = struct.unpack_from('<H', d, o)[0] == 0x20b
+        rva = struct.unpack_from('<I', d, o + (112 if is64 else 96) + 8)[0]
+        n = struct.unpack_from('<H', d, pe + 6)[0]; so = o + struct.unpack_from('<H', d, pe + 20)[0]
+        secs = [struct.unpack_from('<IIII', d, so + 40 * i + 8) for i in range(n)]
+        def off(r): return next((r - va + ro for vs, va, rs, ro in secs if va <= r < va + max(vs, rs)), None)
+        out, p = [], off(rva)
+        while p is not None and p + 20 <= len(d):
+            nm = struct.unpack_from('<I', d, p + 12)[0]
+            if not nm or off(nm) is None: break
+            out.append(d[off(nm):d.index(b'\0', off(nm))].decode('latin-1').lower()); p += 20
+        return out
+    except Exception: return []
+DXRE = re.compile(r'(d3dx9_\d+|d3dx10_\d+|d3dx11_\d+|d3dcompiler_\d+|xinput1_\d|x3daudio1_\d|xaudio2_\d|xactengine\d_\d)\.dll$')
+have = {x.lower() for x in os.listdir(f)}
+want = {d for x in [g] + glob.glob(f + '/*.dll') for d in pe_imports(x) if DXRE.match(d) and d not in have}
+if want and shutil.which('7zz'):
+    cpu = 'x86' if b == 32 else 'x64'
+    cabs = [c for c in glob.glob(out + '/**/*.cab', recursive=True) if c.lower().endswith('_' + cpu + '.cab')]
+    for d in sorted(want):
+        for c in cabs:
+            if d[:-4] in os.path.basename(c).lower() and subprocess.run(['7zz', 'e', '-y', '-ssc-', '-o' + f, c, d], capture_output=True).returncode == 0 \
+                    and os.path.exists(os.path.join(f, d)):
+                print(f'intake: {d} taken from the game\'s {os.path.basename(c)}', file=sys.stderr); break
 print(json.dumps(dict(folder=f, exe=os.path.basename(g), bits=b, top=top, engine=eng, anticheat=anticheat.found(top), offline=bool(anticheat.found(top)))))

@@ -122,6 +122,34 @@ def auto_modules(gamedir, exe):
     for d in sorted(idx):
         if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and os.path.dirname(idx[d]) in dirs and is32(idx[d]):
             seen.add(d); opt.append(d)
+    # A plug-in links against the program's own library and is found by scanning a folder while running (VLC:
+    # 365 plugins\<kind>\lib*_plugin.dll import libvlccore.dll; none was converted and VLC said "no plugins were
+    # found"). A library importing one the program uses is converted with its own imports. Runtime libraries
+    # (C runtime, compiler support) do not count: every DLL in the folder imports those.
+    def ownlib(k):
+        return not (k.startswith(('msvc', 'vcruntime', 'ucrtbase', 'api-ms-', 'libgcc', 'libstdc++', 'libwinpthread', 'concrt', 'vcomp'))
+                    or k in VC32)
+    grew = True; plugins = set()
+    while grew:
+        grew = False
+        own = {k for k in seen if ownlib(k)}
+        for d in sorted(idx):
+            if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and is32(idx[d]) and own & set(imports(idx[d])):
+                seen.add(d); opt.append(d); grew = True
+                for e in imports(idx[d]):
+                    if e in idx and e not in seen and e != 'dbghelp.dll' and is32(idx[e]): seen.add(e); opt.append(e)
+                plugins.add(d)
+    # a plug-in so small it imports nothing of the program's (VLC's dummy outputs and mixers get the core's functions
+    # handed to them) still exports the entry points its kind shares: those names find the rest of the kind
+    if plugins:
+        sys.path.insert(0, HERE); from pe2mac.rewrite import PE
+        def exps(k):
+            try: return {n for n in PE(idx[k]).exports if isinstance(n, str) and not n.startswith('Dll')}
+            except Exception: return set()
+        common = set.intersection(*[exps(k) for k in sorted(plugins)[:8]])
+        if common:
+            for d in sorted(idx):
+                if d.endswith('.dll') and d not in seen and is32(idx[d]) and common <= exps(d): seen.add(d); opt.append(d)
     return need, opt
 
 def os_imports(paths):
@@ -164,6 +192,8 @@ def steam_ok(jobs):
     return r.returncode == 0
 
 
+# libraries the 32-bit window layer implements (w64/*.m in DAISY_W32 mode); their argument sizes go in every build
+WINDOW_LAYER_DLLS = ('user32', 'gdi32', 'imm32', 'comctl32', 'comdlg32', 'shell32', 'uxtheme', 'dwmapi', 'gdiplus')
 VC32 = ('vcruntime140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
         'msvcp140_codecvt_ids.dll', 'concrt140.dll', 'vcomp140.dll', 'vcruntime140_threads.dll')
 
@@ -276,6 +306,11 @@ def main():
         try: sizes = json.load(gzip.open(os.path.join(HERE, 'tools', 'apiargs.json.gz'), 'rt'))
         except OSError: sizes = {}
         mine = {n.lower() for n, *_ in regs}; rows = set()
+        # every function of the libraries the window layer implements: a stub there that ignores its arguments
+        # (or one found with GetProcAddress) must still pop what Windows pops (runtime/w32glue.m desc_prepare)
+        for b in WINDOW_LAYER_DLLS:
+            if b + '.dll' in mine: continue
+            for n, k in sizes.get(b, {}).items(): rows.add((b, n, k))
         for dll, names in os_imports([j[0] for j in jobs]).items():
             if dll in mine: continue
             b = dll.rsplit('.', 1)[0]; t = sizes.get(b, {})
@@ -289,7 +324,7 @@ def main():
     gui, why = gui_mode([j[0] for j in jobs])
     if plugin: gui, why = True, 'a plug-in (its editor is a window)'
     print('window layer:', 'full (32-bit GUI)' if gui else 'classic', '-', why)
-    guifiles = {'gui32.m', 'gui32_font.m', 'gui32_more.m', 'w32glue.m'}
+    guifiles = {'gui32.m', 'gui32_font.m', 'gui32_more.m', 'gui32_wapi.m', 'w32glue.m'}
     srcs = [os.path.join(rt, f) for f in sorted(os.listdir(rt)) if f.endswith(('.c', '.s', '.m'))
             and (f not in guifiles if not gui else f != 'user32.m')
             and (f != 'steam32.c' or steam_ok(jobs))]   # the Steam bridge: only for a Steam game
@@ -316,7 +351,7 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
         # as a wrapper that includes it, so the invokers see its static functions
         defs = (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else [])
         for k, f in enumerate(srcs):
-            if os.path.basename(f) in ('gui32.m', 'gui32_font.m', 'gui32_more.m', 'w32glue.m'):
+            if os.path.basename(f) in ('gui32.m', 'gui32_font.m', 'gui32_more.m', 'gui32_wapi.m', 'w32glue.m'):
                 o = os.path.join(outdir, 'a64inv_' + os.path.basename(f))
                 r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'tools', 'a64thunks.py'), '--invokers', f, o, '-I', rt] + defs, capture_output=True, text=True)
                 if r.returncode: return r

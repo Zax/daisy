@@ -104,7 +104,16 @@ static void unhandled(rec_t *r, ctx_t *c) {
     fputs("\nw64: stack", stderr); ctx_t t = *c; disp_t dd = {0}; uint64_t hh; for (int i = 0; i < 14 && step(1, &t, &dd, &hh); i++) { const w64_mod *q = w64_mod_at(RIP(&t)); if (!q) break; fprintf(stderr, " %s+%#llx", q->name, RIP(&t) - q->base); }
     fputc('\n', stderr); fflush(0); _exit(71);
 }
+/* the last C++ throw on this thread (MSVC: 0xe06d7363 with ThrowInfo and image base), so terminate() can say what
+   was in flight and where it came from: a terminate() with no name is otherwise a dead end */
+static __thread struct { uint64_t addr, ti, base; } t_cxx;
+void w64_last_cxx(char *o, int n) {
+    o[0] = 0; if (!t_cxx.ti) return; const w64_mod *m = w64_mod_at(t_cxx.addr); const char *ty = "?";
+    const uint32_t *ti = (const uint32_t *)t_cxx.ti; if (t_cxx.base && ti[3]) { const uint32_t *cta = (const uint32_t *)(t_cxx.base + ti[3]); if (cta[0] && cta[1]) { const uint32_t *ct = (const uint32_t *)(t_cxx.base + cta[1]); if (ct[1]) ty = (const char *)(t_cxx.base + ct[1] + 16); } }
+    snprintf(o, n, "C++ exception %s thrown at %s+%#llx", ty, m ? m->name : "?", m ? t_cxx.addr - m->base : t_cxx.addr);
+}
 __attribute__((noreturn)) void w64_dispatch(ctx_t *orig, rec_t *r) {
+    if (r->code == 0xe06d7363 && r->n >= 4 && r->info[2]) { t_cxx.addr = r->addr; t_cxx.ti = r->info[2]; t_cxx.base = r->info[3]; }
     if (getenv("W64_EXC")) { const w64_mod *em = w64_mod_at(r->addr); fprintf(stderr, "w64: exception %#x at %#llx (%s+%#llx) %#llx %#llx rsp %#llx\n", r->code, r->addr, em ? em->name : "?", em ? r->addr - em->base : 0, r->n ? r->info[0] : 0, r->n > 1 ? r->info[1] : 0, RSP(orig)); if (!em && w64_is_code(r->addr)) { for (int i = -64; i < 24; i++) fprintf(stderr, "%s%02x", i ? "" : "| ", ((uint8_t *)r->addr)[i]); fprintf(stderr, "\n"); for (int i = 0; i < 16; i++) fprintf(stderr, " %llx", ((uint64_t *)(orig->b + 0x78))[i]); fprintf(stderr, "\n"); { FILE *sf = fopen("/tmp/stk.bin", "wb"); uint64_t sl = RSP(orig) - 0x2000; fwrite(&sl, 8, 1, sf); fwrite((void *)sl, 1, 0x2400, sf); fclose(sf); sf = fopen("/tmp/obj.bin", "wb"); fwrite(*(void **)((uint64_t *)(orig->b + 0x78))[7], 1, 0x400, sf); fclose(sf); } { FILE *cf = fopen("/tmp/code.bin", "wb"); uint64_t st = getenv("W64_CODE") ? strtoull(getenv("W64_CODE"), 0, 16) : (r->addr & ~0xfffull) - 0x8000; fwrite(&st, 8, 1, cf); fwrite((void *)st, 1, 0x10000, cf); fclose(cf); } uint64_t bp = ((uint64_t *)(orig->b + 0x78))[5]; for (int k = 0; k < 4 && bp > 0x10000; k++) { uint64_t ra = ((uint64_t *)bp)[1]; fprintf(stderr, "frame rbp %llx ret %llx: ", bp, ra); if (w64_is_code(ra)) for (int i = -150; i < 4; i++) fprintf(stderr, "%02x", ((uint8_t *)ra)[i]); fprintf(stderr, "\n"); bp = *(uint64_t *)bp; } } }
     if ((r->code >> 8) == 0xc06d00 && r->n && r->info[0]) { uint64_t *dl = (uint64_t *)r->info[0]; fprintf(stderr, "w64: delay-load failed: %s %s\n", dl[3] ? (char *)dl[3] : "?", (uint32_t)dl[4] && dl[5] > 0xffff ? (char *)dl[5] : "#"); }
     if (g_nveh) { ctx_t vc = *orig; void *ep[2] = {r, orig}; uint64_t hv[16]; int nv; pthread_rwlock_rdlock(&g_ftl); nv = g_nveh; for (int v = 0; v < nv; v++) hv[v] = g_veh[v].f; pthread_rwlock_unlock(&g_ftl);   /* handlers run unlocked: they may add or remove handlers */
@@ -126,7 +135,13 @@ __attribute__((noreturn)) void w64_raise(ctx_t *c, uint32_t code, uint32_t flags
 }
 static __attribute__((noreturn)) void restore_ctx(ctx_t *c, rec_t *r) {
     if (r && r->code == 0x80000029 && r->n >= 1) { ctx_t k = *c; RIP(&k) = w64_call_handler(r->info[0], r, 0, 0, 0, c); w64_restore(&k); }
-    if (r && r->code == 0x80000026 && r->n >= 1) { const uint64_t *j = (void *)r->info[0]; (void)j; fprintf(stderr, "w64: longjmp through unwind not handled\n"); abort(); }
+    if (r && r->code == 0x80000026 && r->n >= 1) {           /* STATUS_LONGJUMP: MSVC longjmp lands on the setjmp state in its _JUMP_BUFFER */
+        const uint64_t *j = (void *)r->info[0];                 /* Frame, Rbx, Rsp, Rbp, Rsi, Rdi, R12-R15, Rip, MxCsr|FpCsr, Xmm6-15 */
+        C64(c, 0x90) = j[1]; RSP(c) = j[2]; C64(c, 0xa0) = j[3]; C64(c, 0xa8) = j[4]; C64(c, 0xb0) = j[5];
+        for (int k = 0; k < 4; k++) C64(c, 0xd8 + 8 * k) = j[6 + k];
+        RIP(c) = j[10]; *(uint32_t *)(c->b + 0x34) = (uint32_t)j[11]; *(uint32_t *)(c->b + 0x118) = (uint32_t)j[11];
+        memcpy(c->b + 0x200, j + 12, 160);                     /* FltSave.Xmm6.. (XMM_SAVE_AREA32 at 0x100, Xmm0 at +0xa0) */
+    }
     w64_restore(c);
 }
 __attribute__((noreturn)) void w64_unwind_ex(ctx_t *c0, uint64_t target, uint64_t ip, rec_t *r, uint64_t ret) {

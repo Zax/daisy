@@ -40,7 +40,7 @@ check >/dev/null || { echo "FAILED: Apple's developer tools are not installed ye
 
 echo "STAGE Preparing"; echo "PROGRESS 0"
 mkdir -p "$K"; rsync -a --delete "$R/kit/" "$K/kit/" || { echo "FAILED: could not copy the tools"; exit 1; }
-W="$K/work"; rm -rf "$W"; mkdir -p "$W"
+W="${DAISY_WORK:-$K/work}"; rm -rf "$W"; mkdir -p "$W"   # DAISY_WORK: a separate folder, so two conversions can run at once
 # ---- plug-ins: old 32-bit Mac VST 2 bundles (.vst) and Windows VST 2 plug-ins (.dll), given alone, in a folder, a
 # zip or a disk image. Each becomes a 64-bit VST 2 in ~/Library/Audio/Plug-Ins/VST and, for an effect or instrument,
 # an Audio Unit in .../Components. A 64-bit host reserves the low 4 GB the rewritten code needs, so the plug-in a host
@@ -233,6 +233,12 @@ if [ -d "$MA/Contents/MacOS" ]; then
     rm -rf "$D"; mkdir -p "$OUT"; mv "$B" "$D"; chmod 755 "$D"; cd "$D" || exit 1
     [ "$n" = "$t" ] || mv "$n.app" "$t.app"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $t" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+    # App Nap stretched the timers of a program whose window was covered (Audacity sat on its splash screen for
+    # minutes, each start-up sleep taking seconds): a converted program keeps its timing in the background, as on Windows
+    /usr/libexec/PlistBuddy -c "Add :LSAppNapIsDisabled bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+    # plain http:// is allowed, as it is on Windows and on the Macs these old apps came from (App Transport Security
+    # refused TrackMania's master server, http://nations.trackmaniaforever.com, so the game said it was not online)
+    /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
     # the app's own icon: an app bundle keeps its own Info.plist and icon; an SDL game gets the largest .icns its bundle
     # carried (now in data); DAISY's only when there is none
     if [ "$kind" != app ]; then
@@ -303,7 +309,7 @@ MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAIS
        $1 == "@P" { if ($2 != last) { last = $2; if ($2 in name) print "STAGE " name[$2] }
                     print "PROGRESS " int(lo[$2] + (hi[$2] - lo[$2]) * $3); fflush(); next }
        { print > lf; fflush(lf) }'
-    rc=${PIPESTATUS[0]}; [ "$rc" -gt 128 ] && echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"
+    rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
     # the rewritten modules are kept per program (build.py reuses each one whose file and rewriter are unchanged), so
     # converting the same game again after a DAISY update rewrites only what changed; the 12 newest are kept
@@ -318,7 +324,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto --arch "$ARCH" 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'
-    rc=${PIPESTATUS[0]}; [ "$rc" -gt 128 ] && echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"
+    rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
     x=$(printf '%s' "${exe%.*}" | tr 'A-Z' 'a-z')
     if [ -x "$O32/$x" ]; then
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
@@ -330,7 +336,7 @@ fi
 cp "$B/build.log" "$K/last-build.log" 2>/dev/null   # kept for a failed conversion
 # the reason, not just that it failed: Python stops the rewrite with a plain sentence ("... not a 64-bit x86 program"),
 # and ld names its problem without the word "error"
-[ -x "$B/$n.app/Contents/MacOS/$n" ] || { { grep -E "error|Undefined|failed|cannot|not a |ld: |Error|refused|stopped by signal" "$B/build.log" || grep -v "^@P" "$B/build.log" | tail -3; } | head -8; echo "FAILED: the build did not make an app"; exit 1; }
+[ -x "$B/$n.app/Contents/MacOS/$n" ] || { { grep -E "error|Undefined|failed|cannot|not a |ld: |Error|refused|stopped by signal|stopped with error" "$B/build.log" || grep -v "^@P" "$B/build.log" | tail -3; } | head -8; echo "FAILED: the build did not make an app"; exit 1; }
 # Graphics: the app gets the shader tool (Contents/Helpers) and a learn folder beside it. A Direct3D 9 shader the game
 # uses for the first time is recorded there, rewritten to Metal source by the tool and compiled by the system, so no
 # Metal compiler is needed and nothing has to be learned ahead of time.
@@ -344,7 +350,7 @@ if [ "$bits" = 64 ] && grep -qail 'd3d11\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
     # and refuses to sign the app
     H11="$B/$n.app/Contents/Helpers"; X11="$B/$n.app/Contents/Resources/dx"; mkdir -p "$H11" "$X11/tools" "$X11/pe2mac"
     cp -R "$R/py/x86_64" "$X11/py" && cp "$K/kit/tools/dxone.py" "$X11/tools/" && cp "$K/kit/pe2mac/dxbc.py" "$X11/pe2mac/" || { echo "FAILED: could not add the Direct3D 11 shader tool"; exit 1; }
-    printf '#!/bin/sh\nd=$(dirname "$0")/../Resources/dx\nPYTHONDONTWRITEBYTECODE=1 exec "$d/py/bin/python3" -I -B "$d/tools/dxone.py" "$@"\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"
+    printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/../Resources/dx"\nPYTHONDONTWRITEBYTECODE=1 exec "$d/py/bin/python3" -I -B "$d/tools/dxone.py" "$@"\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"
 fi
 echo "PROGRESS 99"
 echo "STAGE Finishing"
@@ -352,6 +358,12 @@ rm -rf "$B"/{src,bin,bin.dSYM,obj,Resources,build.log} "$K/kit/build" "$W"; rm -
 cd "$D" || exit 1
 [ "$n" = "$t" ] || mv "$n.app" "$t.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $t" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+# App Nap stretched the timers of a program whose window was covered (Audacity sat on its splash screen for
+# minutes, each start-up sleep taking seconds): a converted program keeps its timing in the background, as on Windows
+/usr/libexec/PlistBuddy -c "Add :LSAppNapIsDisabled bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+# plain http:// is allowed, as it is on Windows and on the Macs these old apps came from (App Transport Security
+# refused TrackMania's master server, http://nations.trackmaniaforever.com, so the game said it was not online)
+/usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
 # the program's own icon, from the .exe's resources; DAISY's only when it has none
 ep="$f/$exe"; [ -f "$ep" ] || ep=$(find "$f" -iname "$(basename "$exe")" 2>/dev/null | head -1)
 "$PY" -I -B "$K/kit/tools/exeicon.py" "$ep" "$t.app/Contents/Resources/AppIcon.icns" 2>>"$D/build-icon.log" || cp "$R/daisy.icns" "$t.app/Contents/Resources/AppIcon.icns" 2>/dev/null

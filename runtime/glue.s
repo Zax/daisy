@@ -139,6 +139,10 @@ _pe2_bridge:
     push rcx
     push rdx
     mov ecx, \reg\()d
+    # a call through a null pointer: an empty cache slot (all zero) "matched" address 0 and the program jumped to 0
+    # with no word of why (WinMerge: signal 11 rip=0); the full lookup below names the branch
+    test ecx, ecx
+    jz 2f
     mov eax, ecx
     shr eax, 2
     movzx eax, ax
@@ -302,3 +306,54 @@ _pe2_guestify:
     pop rax
     popfq
     ret
+
+# msvcrt's _setjmp / _setjmp3 / longjmp for a 32-bit program. They cannot be natives: the bridge hides the program's
+# registers and return address, which are exactly what setjmp saves. The import table holds these addresses (above
+# 0xa0000000), so rewritten code calls them directly: esp is the program's stack, [esp] the 4-byte return address
+# (a rewritten-code address), ebx/esi/edi/ebp the program's own. The buffer is Microsoft's layout: ebp, ebx, edi,
+# esi, esp, return address, SEH registration, try level, 'VC20', unwind function.
+.globl _pe2_setjmp32
+_pe2_setjmp32:                            # int _setjmp(jmp_buf) / _setjmp3(jmp_buf, count, ...), cdecl
+    mov r11d, dword ptr [esp + 4]
+    mov dword ptr [r11d], ebp
+    mov dword ptr [r11d + 4], ebx
+    mov dword ptr [r11d + 8], edi
+    mov dword ptr [r11d + 12], esi
+    mov dword ptr [r11d + 16], esp
+    mov r10d, dword ptr [esp]
+    mov dword ptr [r11d + 20], r10d
+    mov r10d, dword ptr [r15]             # fs:[0], the SEH chain head
+    mov dword ptr [r11d + 24], r10d
+    mov dword ptr [r11d + 28], -1
+    mov dword ptr [r11d + 32], 0x30324356 # 'VC20'
+    mov dword ptr [r11d + 36], 0
+    xor eax, eax
+    mov r11d, dword ptr [esp]
+    lea esp, [esp + 4]
+    cmp r11d, 0xa0000000
+    jae 1f
+    call _pe2_fix_r11
+1:  jmp r11
+
+.globl _pe2_longjmp32
+_pe2_longjmp32:                           # void longjmp(jmp_buf, int value), cdecl: setjmp returns again
+    mov r11d, dword ptr [esp + 4]
+    mov eax, dword ptr [esp + 8]
+    test eax, eax
+    jnz 1f
+    mov eax, 1                            # longjmp(b, 0) makes setjmp return 1
+1:  # The SEH chain goes back to where it was at setjmp. Handlers registered since are dropped, not run: C code has
+    # none, and this pair serves msvcrt C programs (a program with Microsoft's C++ runtime gets that runtime's own).
+    mov r10d, dword ptr [r11d + 24]
+    mov dword ptr [r15], r10d
+    mov ebp, dword ptr [r11d]
+    mov ebx, dword ptr [r11d + 4]
+    mov edi, dword ptr [r11d + 8]
+    mov esi, dword ptr [r11d + 12]
+    mov r10d, dword ptr [r11d + 16]
+    mov r11d, dword ptr [r11d + 20]
+    lea esp, [r10d + 4]                   # the stack as the setjmp call left it after returning
+    cmp r11d, 0xa0000000
+    jae 2f
+    call _pe2_fix_r11
+2:  jmp r11

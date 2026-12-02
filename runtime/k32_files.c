@@ -12,7 +12,7 @@
 #include <ctype.h>
 #include <poll.h>
 
-typedef struct { int fd; int isdir; char *path; } fobj;
+typedef struct { int fd; int isdir; char *path; char *wpath; } fobj;   /* wpath: the full Windows name it was opened by */
 static uint32_t g_std[3];
 static int trace(void) { static int t = -1; if (t < 0) t = getenv("PE2_TRACE") != 0; return t; }
 
@@ -98,6 +98,8 @@ NATIVE(kernel32, GetTempPathA, 2) { pe2_temp_ready(); const char *s = "C:\\TEMP\
 
 /* --- create / open --- */
 static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint32_t flags) {
+    int con = win_console_name(wp);   /* the console: the process's own standard input or output (pe2.h) */
+    if (con) return std_handle(con == 1 || (con == 3 && !(access & 0x40000006u)) ? 0 : 1);
     char *h = win2host(wp);
     struct stat st; int exists = stat(h, &st) == 0, isdir = exists && S_ISDIR(st.st_mode);
     int fl = (access & 0x40000000) || (access & 0x10000000) ? ((access & 0x80000000) || (access & 0x10000000) ? O_RDWR : O_WRONLY) : O_RDONLY;
@@ -114,6 +116,12 @@ static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint
     if (fd < 0) { host_errno_to_win(); free(h); return 0xffffffff; }
     (void)flags;
     fobj *f = calloc(1, sizeof *f); f->fd = fd; f->isdir = isdir; f->path = h;
+    { char full[1024];   /* a relative name is relative to the current folder, like Windows' own record of it */
+      if (wp[0] && wp[1] == ':') snprintf(full, sizeof full, "%s", wp);
+      else if (wp[0] == '\\' || wp[0] == '/') snprintf(full, sizeof full, "C:%s", wp);
+      else snprintf(full, sizeof full, "%s%s%s", g_cwd, g_cwd[0] && g_cwd[strlen(g_cwd) - 1] == '\\' ? "" : "\\", wp);
+      for (char *c = full; *c; c++) if (*c == '/') *c = '\\';
+      f->wpath = strdup(full); }
     set_last_error(exists && (disp == 2 || disp == 4) ? 183 : 0);
     return h_new(H_FILE, f);
 }
@@ -154,6 +162,21 @@ static uint64_t file_rw(const uint32_t *a, int wr) {
 }
 NATIVE(kernel32, ReadFile, 5) { return file_rw(a, 0); }
 NATIVE(kernel32, WriteFile, 5) { return file_rw(a, 1); }
+/* ReadFileEx/WriteFileEx (handle, buffer, size, overlapped, completion): done now at the overlapped offset; the completion
+   (error, bytes, overlapped) is queued and runs at the thread's next alertable wait, as Windows does it */
+static uint64_t file_rw_ex(const uint32_t *a, int wr) {
+    int pe2_apc_queue(uint32_t fn, const uint32_t *arg, uint32_t n);
+    if (!a[3] || !h_get(a[0], H_FILE)) { set_last_error(6); return 0; }
+    uint32_t b[5] = {a[0], a[1], a[2], 0, a[3]}, *ov = P(a[3]);
+    uint32_t ev = ov[4]; ov[4] = 0;              /* hEvent is the program's own field here: never signalled, kept as it was */
+    file_rw(b, wr); ov[4] = ev;
+    uint32_t err = ov[0] == 0xc0000011 ? 38 : ov[0] ? 23 : 0, arg[3] = {err, ov[1], a[3]};
+    if (err == 23) return 0;                     /* a failed request queues nothing */
+    set_last_error(0);
+    return a[4] ? pe2_apc_queue(a[4], arg, 3) : 1;
+}
+NATIVE(kernel32, ReadFileEx, 5) { return file_rw_ex(a, 0); }
+NATIVE(kernel32, WriteFileEx, 5) { return file_rw_ex(a, 1); }
 NATIVE(kernel32, SetFilePointer, 4) {
     fobj *f = h_get(a[0], H_FILE); if (!f) { set_last_error(6); return 0xffffffff; }
     int64_t off = a[2] ? ((int64_t)*(int32_t *)P(a[2]) << 32) | a[1] : (int64_t)(int32_t)a[1];
@@ -186,6 +209,37 @@ NATIVE(kernel32, GetFileInformationByHandle, 2) {
     o[7] = (uint32_t)s.st_dev; o[8] = (uint32_t)(s.st_size >> 32); o[9] = (uint32_t)s.st_size; o[10] = s.st_nlink;
     o[11] = (uint32_t)(s.st_ino >> 32); o[12] = (uint32_t)s.st_ino;
     return 1;
+}
+/* LOVE asks for the basic and standard records of its own program file; the other classes programs commonly ask for
+   are here too. Anything else fails with ERROR_INVALID_PARAMETER, as on Windows for a class the file system lacks. */
+NATIVE(kernel32, GetFileInformationByHandleEx, 4) {
+    fobj *f = h_get(a[0], H_FILE); struct stat s; if (!f || fstat(f->fd, &s)) { set_last_error(6); return 0; }
+    uint8_t *o = P(a[2]); uint32_t n = a[3];
+    uint64_t c = ft_of(s.st_birthtimespec), ac = ft_of(s.st_atimespec), m = ft_of(s.st_mtimespec), ch = ft_of(s.st_ctimespec);
+    switch (a[1]) {
+    case 0:   /* FileBasicInfo: four times, then the attributes */
+        if (n < 40) break; memset(o, 0, 40);
+        memcpy(o, &c, 8); memcpy(o + 8, &ac, 8); memcpy(o + 16, &m, 8); memcpy(o + 24, &ch, 8);
+        *(uint32_t *)(o + 32) = attrs_of(&s, 0); return 1;
+    case 1: { /* FileStandardInfo: allocation size, end of file, links, delete pending, directory */
+        if (n < 24) break; memset(o, 0, 24);
+        uint64_t sz = S_ISDIR(s.st_mode) ? 0 : (uint64_t)s.st_size, al = (uint64_t)s.st_blocks * 512;
+        memcpy(o, &al, 8); memcpy(o + 8, &sz, 8); *(uint32_t *)(o + 16) = s.st_nlink; o[21] = S_ISDIR(s.st_mode) ? 1 : 0;
+        return 1; }
+    case 2: { /* FileNameInfo: the name without its drive, length in bytes, not terminated */
+        if (n < 4) break; const char *w = f->wpath ? f->wpath : "\\"; if (w[0] && w[1] == ':') w += 2;
+        uint32_t len = (uint32_t)strlen(w), cap = (n - 4) / 2; *(uint32_t *)o = 2 * len;
+        uint16_t *d = (uint16_t *)(o + 4); for (uint32_t i = 0; i < len && i < cap; i++) d[i] = (uint8_t)w[i];
+        if (cap < len) { set_last_error(234); return 0; }
+        return 1; }
+    case 9:   /* FileAttributeTagInfo: attributes, reparse tag */
+        if (n < 8) break; *(uint32_t *)o = attrs_of(&s, 0); *(uint32_t *)(o + 4) = 0; return 1;
+    case 0x12: { /* FileIdInfo: volume serial, then a 128-bit file id */
+        if (n < 24) break; memset(o, 0, 24); uint64_t dev = (uint64_t)s.st_dev, ino = (uint64_t)s.st_ino;
+        memcpy(o, &dev, 8); memcpy(o + 8, &ino, 8); return 1; }
+    default: set_last_error(87); return 0;
+    }
+    set_last_error(24); return 0;   /* ERROR_BAD_LENGTH: the buffer is too small for the class */
 }
 NATIVE(kernel32, SetFileTime, 4) { return 1; }
 NATIVE(kernel32, LockFile, 5) { return 1; }

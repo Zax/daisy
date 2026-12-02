@@ -428,6 +428,35 @@ class Rewriter:
                 self.entries.add(t)
                 if t not in self.insns: self.commit(self.decode_from(t))
 
+    def relocated_switch_tables(self):
+        """A switch's jump table in a relocated module: jmp [idx*4 + table] whose entries are relocated pointers into code.
+        Every case is code, but the speculative decode of a relocation target refuses one whose path runs on into the
+        table behind it (LOVE's lua51.dll, LuaJIT's conversion switch at 0x10034a4e: case 0x10034b19 was never decoded
+        and the program stopped on "indirect branch ... which has no rewritten code"). Cases are decoded the trusted way;
+        the table keeps its original values and the address map takes the jump."""
+        pe = self.pe
+        for _ in range(8):
+            new = set()
+            for r, i in list(self.insns.items()):
+                ops = i.operands
+                if flow_mn(i.mnemonic) != 'jmp' or len(ops) != 1 or ops[0].type != X.X86_OP_MEM: continue
+                m = ops[0].mem
+                if m.base or not m.index or m.scale != 4: continue
+                tab = (m.disp & 0xffffffff) - pe.base
+                for e in range(4096):
+                    if tab + 4 * e not in pe.relocs: break
+                    v = (pe.u32(tab + 4 * e) or 0) - pe.base
+                    if not pe.is_exec(v): break
+                    if v not in self.insns: new.add(v)
+                    self.entries.add(v)
+            if not new: break
+            for t in sorted(new):
+                if t not in self.insns: self.commit(self.decode_from(t))
+                self.entries.add(t)
+            while self.pending_calls:
+                todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
+                for c in todo: self.commit(self.decode_from(c)); self.entries.add(c)
+
     def discover(self):
         pe = self.pe
         seeds = [pe.entry_rva] + list(pe.exports.values())
@@ -511,6 +540,8 @@ class Rewriter:
         for c in self.eh_pads(): self.entries.add(c)
         if not pe.relocs:
             self.switch_tables()
+        else:
+            self.relocated_switch_tables()
         # any address a relocation points at that ended up decoded (switch-table targets, callbacks found late)
         # must be reachable through the address map
         for c in cands:
@@ -547,6 +578,7 @@ class Rewriter:
             todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
             for c in todo:
                 self.commit(self.decode_from(c)); self.entries.add(c)
+        self.offset_tables()
         self.prologue_scan()
         # an address the code reads or writes as memory ([X], [X + reg*4]) is data, even where its bytes were also
         # decoded as instructions (a constant set or table in the code section); pointers to it stay original
@@ -567,7 +599,46 @@ class Rewriter:
             w = pe.u32(r)
             if r in pe.relocs or (w is not None and not w & 0xffff): self.data_targets.add(r)
         self.stats = dict(instructions=len(self.insns), entries=len(self.entries), reloc_starts_kept=kept,
-                          reloc_starts_dropped=dropped)
+                          reloc_starts_dropped=dropped, offset_table_entries=getattr(self, 'offset_entries', 0))
+
+    def offset_tables(self):
+        """Code reached as a base address plus a 16-bit offset read from a table: LuaJIT builds its interpreter's
+        dispatch table as lj_vm_asm_begin + lj_bc_ofs[op] ("movzx eax, word [lj_bc_ofs + i*2]; add eax, offset
+        lj_vm_asm_begin"). With the base turned into the rewritten code's address, base + offset landed in the middle
+        of unrelated rewritten code (LOVE: SIGILL 5 bytes into vm_ffi_callback). The base stays the original address,
+        so the sum is an original handler address the address map takes, and every handler is decoded as an entry."""
+        pe = self.pe; self.offset_bases = set()
+        order = sorted(self.insns)
+        for k, r in enumerate(order):
+            i = self.insns[r]
+            if i.mnemonic != 'movzx' or not i.disp_offset or r + i.disp_offset not in pe.relocs: continue
+            ops = i.operands
+            if len(ops) != 2 or ops[0].type != X.X86_OP_REG or ops[1].type != X.X86_OP_MEM or ops[1].size != 2: continue
+            tab = (ops[1].mem.disp & 0xffffffff) - pe.base; dst = ops[0].reg
+            if pe.off(tab) is None or pe.is_exec(tab): continue
+            for j in order[k + 1:k + 6]:
+                a = self.insns[j]
+                if not (a.mnemonic == 'add' and a.imm_offset and j + a.imm_offset in pe.relocs): continue
+                ao = a.operands
+                if ao[0].type != X.X86_OP_REG or ao[0].reg != dst: continue
+                base = (pe.u32(j + a.imm_offset) or 0) - pe.base
+                if not pe.is_exec(base) or base in self.offset_bases: break
+                self.offset_bases.add(base); n = 0
+                # the table holds one offset per opcode; it ends where an offset no longer leads to code that decodes
+                for e in range(1024):
+                    v = pe.u16(tab + 2 * e)
+                    if v is None or not pe.is_exec(base + v): break
+                    t = base + v
+                    if t not in self.insns:
+                        self.why = ''; new = self.decode_from(t, speculative=True)
+                        if new is None: break
+                        self.commit(new)
+                    self.entries.add(t); n += 1
+                while self.pending_calls:
+                    todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
+                    for c in todo: self.commit(self.decode_from(c)); self.entries.add(c)
+                self.offset_entries = getattr(self, 'offset_entries', 0) + n
+                break
 
     def keep_original(self, t):
         """an address that stays the original one wherever the program holds it (code immediates and data alike, so
@@ -575,7 +646,7 @@ class Rewriter:
         # DAISY_ORIGINAL_CODE_PTRS=1: the program reads its own machine code through the addresses it holds (learned at
         # run time, learn/code-read.txt "*"), so every code address it holds stays the original one
         if os.environ.get('DAISY_ORIGINAL_CODE_PTRS') == '1': return True
-        return t in self.seh or t in self.data_targets or self.pe.is_string_literal(t)
+        return t in self.seh or t in self.data_targets or t in getattr(self, 'offset_bases', ()) or self.pe.is_string_literal(t)
 
     def is_vmt(self, r):
         """r is a VMT's vmtSelfPtr: the class name field (r + 32) is a relocated pointer to a short string that is an
@@ -636,6 +707,17 @@ class Rewriter:
                 o = symtab + 18 * nsym + int(name[1:]); name = bytes(b[o:o + 32]).split(b'\0')[0].decode('latin1')
             if name in ('.eh_frame', '.eh_fram') and rs: return va, bytes(b[rp:rp + min(vs or rs, rs)])
         return None
+
+    def eh_ranges(self):
+        """(start, end) rvas of the sections the DWARF unwinder and the C++ personality read: .eh_frame and
+        .gcc_except_table (long names are "/n" offsets into the COFF string table)"""
+        b = self.pe.b; pe_off = struct.unpack_from('<I', b, 0x3c)[0]
+        symtab, nsym = struct.unpack_from('<II', b, pe_off + 12); out = []
+        for name, va, vs, rs, rp, _ in self.pe.sections:
+            if name.startswith('/') and name[1:].isdigit() and symtab:
+                o = symtab + 18 * nsym + int(name[1:]); name = bytes(b[o:o + 32]).split(b'\0')[0].decode('latin1')
+            if name in ('.eh_frame', '.eh_fram', '.gcc_except_table', '.gcc_exc'): out.append((va, va + max(vs, rs)))
+        return out
 
     def eh_pads(self):
         """Landing pads named by .eh_frame's LSDAs. A C++ catch or cleanup is reached only by the unwinder jumping
@@ -727,7 +809,7 @@ class Rewriter:
         m, ops = flow_mn(insn.mnemonic), insn.operands
         self.in_lea = m == 'lea'
         out = []
-        push_ret = [f'lea r11, [rip + {self.L(nxt)}]', 'lea esp, [esp - 4]', 'mov dword ptr [esp], r11d']
+        push_ret = host_ret = [f'lea r11, [rip + {self.L(nxt)}]', 'lea esp, [esp - 4]', 'mov dword ptr [esp], r11d']
         if getattr(self, 'unwinder', False):
             # the unwinder's own frames carry original return addresses: it reads them to find its unwind tables
             push_ret = ['lea esp, [esp - 4]', f'mov dword ptr [esp], {nxt + self.pe.base:#x}']
@@ -764,10 +846,19 @@ class Rewriter:
             # every code pointer the program can hold already is the address of rewritten code; r11 builds the return address
             # an address below the runtime is an original one the program computed: the runtime maps it
             k = self.L(rva) + '_x'
-            return [f'mov r9d, {self.operand(ops[0])}', 'cmp r9d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r9', f'{k}:'] + push_ret + ['jmp r9']
+            return [f'mov r9d, {self.operand(ops[0])}', 'cmp r9d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r9', f'{k}:'] + host_ret + ['jmp r9']
+            # (an indirect call can reach a Mac function through the import table, whose plain ret cannot take an
+            # original address; _pe2_guestify turns these into original ones before the unwinder reads the stack)
         if m == 'jmp':
             k = self.L(rva) + '_x'
-            return [f'mov r11d, {self.operand(ops[0])}', 'cmp r11d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r11', f'{k}:', 'jmp r11']
+            pre = []
+            o = ops[0]
+            if getattr(self, 'unwinder', False) and o.type == X.X86_OP_MEM and not o.mem.base and not o.mem.index:
+                # an import stub (jmp [__imp_x]) reached by a direct call, which pushed an original return address: a
+                # Mac function's plain ret cannot take that, so it becomes the rewritten one first
+                pre = ['mov r9d, dword ptr [esp]', 'cmp r9d, 0xa0000000', f'jae {k}h', 'call _pe2_fix_r9',
+                       'mov dword ptr [esp], r9d', f'{k}h:']
+            return pre + [f'mov r11d, {self.operand(ops[0])}', 'cmp r11d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r11', f'{k}:', 'jmp r11']
         if m == 'ret':
             n = ops[0].imm if ops else 0
             k = self.L(rva) + '_r'
@@ -778,6 +869,8 @@ class Rewriter:
             if seg is not None:
                 return ['lea esp, [esp - 4]', f'mov dword ptr [esp], {seg}']
             if ops[0].size == 2:
+                if ops[0].type == X.X86_OP_IMM:   # push word imm (66 6a / 66 68): movzx takes no immediate (FLAC in VLC)
+                    return ['lea esp, [esp - 2]', f'mov word ptr [esp], {ops[0].imm & 0xffff:#x}']
                 return [f'movzx r11d, {self.operand(ops[0])}', 'lea esp, [esp - 2]', 'mov word ptr [esp], r11w']
             if ops[0].size != 4:
                 raise ValueError('16-bit push')
@@ -836,10 +929,24 @@ class Rewriter:
         # calls push the address of rewritten code, so the walk found no unwind table and every C++ throw ended in
         # terminate (Luanti). pe2_guestify swaps them for the original addresses just before the capture.
         self.unwinder = '_Unwind_RaiseException' in pe.exports
+        # A MinGW C++ program can link libgcc's unwinder and libstdc++ in statically: no export names the unwinder, so
+        # there is nothing to hook. The whole module then pushes original return addresses, as the unwinder module
+        # above does, and the walk reads the addresses its tables hold (Crawl tiles: a throw resumed 2 bytes into the
+        # rewritten return site and died). Each return then costs a lookup, so only such modules pay it: unwind
+        # tables, libgcc's frame registration, libstdc++'s exception type, and no unwinder imported from a DLL.
+        if not self.unwinder and self.eh_section() and b'__register_frame_info' in pe.b and b'St9exception' in pe.b \
+                and b'_Unwind_RaiseException' not in pe.b and b'_Unwind_Resume' not in pe.b:
+            self.unwinder = True
+            self.stats['static_unwinder'] = 1
         self.unw_hooks = {v for k, v in pe.exports.items() if self.unwinder and v in self.insns and (k.startswith('_Unwind_') or k in ('__unw_getcontext', 'unw_getcontext'))}
         for i, rva in enumerate(order):
             insn = self.insns[rva]
             nxt = rva + insn.size
+            if rva in self.entries:
+                # An entry's rewritten address is even. The program can hold it as a C++ member-function pointer
+                # (Itanium ABI, MinGW), where bit 0 means "virtual, look it up in the vtable": VLC's Qt took an odd
+                # one for a vtable offset and jumped to garbage. The padding is a nop where code falls through.
+                w('.p2align 1, 0x90\n')
             w(f'{self.L(rva)}:  # {insn.mnemonic} {insn.op_str}\n')
             if rva in self.unw_hooks:
                 w('    call _pe2_guestify\n')   # the stack's return addresses become the original ones first
@@ -880,8 +987,14 @@ class Rewriter:
         w(f'.globl _{self.prefix}_entrycount\n_{self.prefix}_entrycount:\n    .long {n}\n')
         # code pointers in data (vtables, callback and switch tables): where they are, and the code they now point to
         w(f'.p2align 3\n_{self.prefix}_fixups:\n'); nf = 0
+        # The DWARF unwind tables keep original addresses: llvm-mingw's i386 FDEs hold each function's start as an
+        # absolute, relocated pointer. Turned into rewritten-code addresses, no FDE matched the original return
+        # addresses the unwinder walks (pe2_guestify), phase 1 found no frame, and every C++ throw ended in terminate
+        # (Luanti: "uncaught exception of type SettingNotFoundException" from a throw its own caller catches).
+        ehr = self.eh_ranges()
         for r in sorted(pe.relocs):
             v = pe.u32(r)
+            if any(lo <= r < hi for lo, hi in ehr): continue
             if v is not None and v - pe.base in self.entries and v - pe.base in self.insns and not self.keep_original(v - pe.base):   # the same address as the code's immediates hold
                 w(f'    .long {r + pe.base:#x}, 0\n    .quad {self.L(v - pe.base)}\n'); nf += 1
         self.stats['fixups'] = nf

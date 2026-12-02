@@ -13,7 +13,9 @@ W64(KERNEL32, DeleteCriticalSection, void, cs64 *c) { if (c->m) { pthread_mutex_
 W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { pthread_mutex_lock(c->m); }
 W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { pthread_mutex_unlock(c->m); }
 W64(KERNEL32, GetLastError, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x68); }
-W64(KERNEL32, Sleep, void, uint32_t ms) { usleep(ms * 1000); }
+/* 64-bit microseconds: ms * 1000 in 32 bits wrapped above 71 minutes, and INFINITE sleeps for good */
+void w64_sleep_ms(uint32_t ms) { if (ms == ~0u) for (;;) pause(); struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; while (nanosleep(&t, &t) && errno == EINTR) {} }
+W64(KERNEL32, Sleep, void, uint32_t ms) { w64_sleep_ms(ms); }
 /* old GNU programs fix their own imported addresses at start-up and ask for writable pages to do it */
 #include <sys/mman.h>
 /* The host page is 16 KB on Apple silicon and Windows pages are 4 KB: a range on a 4 KB boundary is widened to whole host

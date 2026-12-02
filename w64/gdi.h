@@ -3,7 +3,7 @@
 typedef struct gobj { int kind, w, h, bpp, stride, own; uint8_t *bits; uint32_t pal[256], color; void *ct; float em, asc, desc, lead; int weight, italic, height; uint16_t face[32];
     int stock, style, nr, hotx, hoty; struct gobj *pat; int32_t *rr; uint32_t *px; int under; } gobj;
 typedef struct gdc { int kind; void *win; gobj *bmp, *br; uint32_t text, bk; int bkmode, align; gobj *font; int x, y;
-    gobj *pen, *vis, *clip, *eff; int ox, oy, wx, wy, vx, vy, rop; uint32_t dcb, dcp; int smode, dirty; struct gdc *saved; } gdc;
+    gobj *pen, *vis, *clip, *eff; int ox, oy, wx, wy, vx, vy, rop; uint32_t dcb, dcp; int smode, dirty; struct gdc *saved; int screen; } gdc;   /* screen: GetDC(NULL), read as a picture of the display */
 int w64_surface(void *win, uint32_t **px, int *W, int *H); void w64_surface_show(void *win); void w64_surface_dirty(void *win); void w64_surface_flush(void);
 gobj *w64_rg(int n, const int32_t *r); gobj *w64_rg_op(const gobj *a, const gobj *b, int mode); void w64_rg_free(gobj *);
 gdc *w64_dc(void *win, gobj *vis, int ox, int oy); void w64_dc_free(gdc *);

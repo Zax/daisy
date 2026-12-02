@@ -147,7 +147,7 @@ def thunk(reg, size, disp, at, slot, back):
     c += b'\xe9' + struct.pack('<i', back - (at + len(c) + 5))
     return bytes(c)
 
-def build(path, pfx, out, base=None, nogs=False, tables_ok=False, one_segment=False):
+def build(path, pfx, out, base=None, nogs=False, tables_ok=False, one_segment=False, late=False):
     p = PE64(path)
     if not p.is64 or p.machine != 0x8664: raise SystemExit(f'{path}: not a 64-bit x86 program')
     base = base or p.base; delta = base - p.base; nrel = 0
@@ -199,6 +199,13 @@ def build(path, pfx, out, base=None, nogs=False, tables_ok=False, one_segment=Fa
     if any(c in out for c in '"\\\n\r'):
         raise SystemExit(f'output path has a character the assembler cannot quote: {out!r}')
     with open(out + '.s', 'w') as f:
+        if late:
+            # kept as data and copied to its address at start (w64/loader.c map_late): no section of its own
+            st = parts[0][1]; ln = parts[-1][1] + parts[-1][2] - st; bin_ = f'{out}.late.bin'
+            d = full[st:st+ln]; open(bin_, 'wb').write(d + b'\0' * (ln - len(d)))
+            f.write(f'.section __DATA,__w64late\n.p2align 12\n_{pfx}_late:\n.incbin "{bin_}"\n'
+                    f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_lt\n_{pfx}_lt:\n.quad _{pfx}_mod, _{pfx}_late, {st:#x}, {ln:#x}\n')
+            parts = []
         for k, va, n, prot in parts:
             seg = f'__W{pfx[:8]}{k}'; bin_ = f'{out}.{k}.bin'
             d = full[va:va+n]; open(bin_, 'wb').write(d + b'\0' * (n - len(d)))

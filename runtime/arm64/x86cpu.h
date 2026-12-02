@@ -42,6 +42,8 @@ typedef struct cpu {
     uint32_t mxcsr;
     xmm_t x[NXMM];
     uint64_t mm[8];                /* MMX registers (kept apart from x87, which no program in practice mixes) */
+    uint32_t idf;                  /* EFLAGS ID (bit 21) as popf last wrote it: MinGW code flips it to prove cpuid
+                                      exists (SDL2 saw no cpuid, so no SSE2 and no audio converters) */
 } cpu_t;
 
 enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };

@@ -16,7 +16,7 @@ import os, re, sys
 H, REPO = sys.argv[1], sys.argv[2]
 PROTO = re.compile(r'^(?:extern|GLAPI)\s+(.+?)\s*(?:APIENTRY\s+)?\b(gl[A-Z][A-Za-z0-9_]*)\s*\(([^)]*)\)', re.M)
 HOOKS = {'glBindFramebuffer', 'glBindFramebufferEXT', 'glGetIntegerv', 'glDrawBuffer', 'glReadBuffer', 'glDrawBuffers',
-         'glDrawBuffersARB', 'glGetString', 'glGetStringi', 'glFinish', 'glFlush'}
+         'glDrawBuffersARB', 'glBindVertexArray', 'glShaderSource', 'glCompileShader', 'glLinkProgram', 'glVertexAttribPointer', 'glVertexAttribIPointer', 'glDrawArrays', 'glDrawElements', 'glDrawRangeElements', 'glGetString', 'glGetStringi', 'glFinish', 'glFlush'}
 SKIP_SUFFIX = ('APPLE',)                     # Mac-only extensions no Windows program calls
 
 funcs = {}

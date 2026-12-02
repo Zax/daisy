@@ -128,6 +128,24 @@ static uint32_t guest_of_pc(uint64_t pc) {
 
 /* ---------------------------------------------------------------- natives */
 static __thread uint32_t t_last_native;
+/* setjmp/longjmp need the program's registers and return address, which a native does not see: call_native leaves
+   the emulated cpu here, and a native that moves the program elsewhere (longjmp) sets t_jump to the new target. */
+static __thread cpu_t *t_cpu;
+static __thread uint32_t t_jump;
+static uint64_t a64_setjmp(uint32_t *a) {
+    cpu_t *c = t_cpu; uint8_t *M = pe2_mem; uint32_t b = a[0], esp = (uint32_t)c->r[ESP];
+    uint32_t v[10] = {(uint32_t)c->r[EBP], (uint32_t)c->r[EBX], (uint32_t)c->r[EDI], (uint32_t)c->r[ESI], esp, LD32(M, esp),
+                      *teb32(TEB_SEH), 0xffffffffu, 0x30324356u, 0};   /* Microsoft's layout, as runtime/glue.s */
+    memcpy(P(b), v, sizeof v); return 0;
+}
+CDECL(msvcrt, _setjmp) { return a64_setjmp(a); }
+CDECL(msvcrt, _setjmp3) { return a64_setjmp(a); }
+CDECL(msvcrt, longjmp) {
+    cpu_t *c = t_cpu; uint32_t v[10]; memcpy(v, P(a[0]), sizeof v);
+    *teb32(TEB_SEH) = v[6];            /* handlers registered since setjmp are dropped (C code has none) */
+    c->r[EBP] = v[0]; c->r[EBX] = v[1]; c->r[EDI] = v[2]; c->r[ESI] = v[3]; c->r[ESP] = v[4] + 4;
+    t_jump = v[5]; return a[1] ? a[1] : 1;
+}
 /* a call to an import stub: the native runs with the arguments above the return address, then the stub's stack
    adjustment is made (stdcall pops its arguments) and the return address is the next target */
 static uint32_t call_native(cpu_t *c, uint32_t t) {
@@ -149,7 +167,9 @@ static uint32_t call_native(cpu_t *c, uint32_t t) {
             if (ab & (1u << 30)) { v = fpop(c); memcpy(pe2_teb + TEB_ARG1, &v, 8); }
         }
     }
+    t_cpu = c;
     uint64_t r = pe2_dispatch(idx, (uint32_t *)P(esp + 4));
+    if (t_jump) { uint32_t to = t_jump; t_jump = 0; c->r[EAX] = (uint32_t)r; return to; }   /* longjmp: registers already set */
     c->r[EAX] = (uint32_t)r; c->r[EDX] = (uint32_t)(r >> 32);
     uint32_t fl; memcpy(&fl, pe2_teb + TEB_FRETFLAG, 4);
     if (fl) { double d; uint32_t z = 0; memcpy(&d, pe2_teb + TEB_FRET, 8); memcpy(pe2_teb + TEB_FRETFLAG, &z, 4); fpush(c, d); }

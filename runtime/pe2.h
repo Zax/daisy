@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <strings.h>
 
 #ifdef DAISY_W64
 #include "../d9compat.h"
@@ -112,12 +113,16 @@ uint32_t pe2_module_by_name(const char *name);
 const char *pe2_module_name(uint32_t hmod);
 uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n);
 uint32_t pe2_native_addr(const char *dll, const char *name);
+pe2_fn   pe2_native_at(uint32_t addr);   /* the C entry behind a native stub address, or 0 */
 int      pe2_is_program_code(uint64_t addr);           /* inside a module's rewritten code */
 pe2_fn   pe2_native_fn(const char *dll, const char *name);   /* C entry of a registered native, 0 if none */
 /* COM: an object in low memory whose first dword points at a vtable of native stubs.
    Methods are natives registered under the interface name (dll "<Iface>.dll"), stdcall with `this` first. */
 typedef struct { const char *dll, *name; uint32_t bytes; } pe2_apiarg;   /* sorted by dll, name (tools/build.py) */
 extern const pe2_apiarg pe2_api_args[]; extern const uint32_t pe2_napi_args;
+int32_t pe2_api_bytes(const char *dll, const char *name);
+uint32_t pe2_module_of_host(uint32_t host);   /* the module holding a rewritten-code address, 0 when none */
+void    pe2_describe_code(uint64_t host, char *out, size_t cap);   /* "module: N bytes into the rewritten function at X" */   /* -1: not in the table */
 uint32_t com_vtable(const char *iface, const char *const *methods, uint32_t n);
 void    *com_new(uint32_t vtbl, uint32_t size);   /* zeroed object, [0] = vtbl, [1] = refcount 1 */
 #define COM(iface, m, n) NATIVE(iface, m, n)
@@ -135,6 +140,14 @@ char    *w2u(const uint16_t *w);                 /* malloc'd UTF-8 */
 uint32_t u2w(const char *s, uint16_t *out, uint32_t cap);   /* returns chars written excl NUL */
 uint32_t wlen(const uint16_t *w);
 char    *win2host(const char *winpath);          /* malloc'd host path */
+/* The console's device names (any case, also behind \\.\): 1 CONIN$, 2 CONOUT$, 3 CON; 0 for anything else. They
+   are the process's own input and output, never a file: Dungeon Crawl reopens its output onto CONOUT$, and as a file
+   of that name in the game's folder it swallowed every later line, the crash report too. */
+static inline int win_console_name(const char *p) {
+    if (!p) return 0;
+    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') && p[2] == '.' && (p[3] == '\\' || p[3] == '/')) p += 4;
+    return !strcasecmp(p, "CONIN$") ? 1 : !strcasecmp(p, "CONOUT$") ? 2 : !strcasecmp(p, "CON") ? 3 : 0;
+}
 void     host_errno_to_win(void);
 
 /* handles */

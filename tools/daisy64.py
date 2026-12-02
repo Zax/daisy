@@ -35,9 +35,19 @@ skip = set(filter(None, opt('--skip').lower().split(','))); B = f'{H}/build/app_
 DATA = os.environ.get('DAISY_DATA') or os.path.join(os.path.dirname(H), 'pe2mac-data')
 SYS = os.environ.get('DAISY_SYS') or os.path.join(DATA, 'z64/sys'); NATIVE = ('api-ms-', 'ext-ms-', 'ucrtbase', 'msvcrt.', 'dbghelp', 'd3dcompiler', 'xinput', 'libgcc_s_seh-1.dll_')
 files = {f.lower(): os.path.join(SYS, f) for f in os.listdir(SYS)}; files.update({f.lower(): os.path.join(folder, f) for f in os.listdir(folder)}); order, seen = [], set()
+# Chromium (CEF: libcef.dll with its chrome_elf.dll) makes its JavaScript code while it runs, which DAISY cannot do, and
+# chrome_elf's DllMain reads Windows internals (the registry through ntdll) as soon as it is loaded: OBS stopped there,
+# before its own window. It is left out together with every library that links to it (OBS's browser source plug-in);
+# OBS loads its plug-ins by name and starts without one that is absent, so it runs with no browser source.
+CEF = ('libcef.dll', 'chrome_elf.dll')
+def _uses_cef(f):
+    try: return any(d in CEF for d, _ in pe64.PE64(files[f]).imports())
+    except Exception: return False
 def visit(f):
     if f in seen: return
     seen.add(f)
+    if f in CEF or (f != exe.lower() and _uses_cef(f)):
+        skip.add(f); print('not built (Chromium, whose code is made while it runs): ' + f + ' - the program runs without it', flush=True); return
     for d in sorted({d for d, _ in pe64.PE64(files[f]).imports()}):
         if d in files and d not in skip and not d.startswith(NATIVE): visit(d)
     if any('__CxxFrameHandler' in (n if isinstance(n, (list, tuple)) else [n]) for d, n in pe64.PE64(files[f]).imports()) and 'vcruntime140.dll' in files: visit('vcruntime140.dll')
@@ -88,15 +98,35 @@ def a64_module(path, pfx, b):
                 f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_mod\n_{pfx}_mod:\n.quad {pe.base:#x}, {pe.size:#x}, {pe.entry:#x}\n.quad _{pfx}_slot\n')
         f.write('.byte %s\n' % ', '.join(str(c) for c in nm))
     open(f'{B}/src/{pfx}.flags', 'w').write('\n')
+# what the program cannot start without: its own imports, followed through. A library outside that (a plug-in, or one
+# loaded by name) that cannot be rewritten is left out with its reason, and the program runs without it (OBS ships
+# Chromium, whose code is made while it runs)
+_req = set()
+def _need(f):
+    if f in _req: return
+    _req.add(f)
+    for d, _ in pe64.PE64(files[f]).imports():
+        if d in files and d not in skip and not d.startswith(NATIVE): _need(d)
+_need(exe.lower())
+late = []
 for i, f in enumerate(order):
-    pe64.inspect(files[f]); p = pe64.PE64(files[f]); pfx = 'm%d' % i; b = None
+  try:
+    pfx = 'm%d' % i; b = None; pe64.inspect(files[f]); p = pe64.PE64(files[f])
     # on arm64 a program below 4 GB moves up like a library: Apple silicon reserves that range in every process
     if f != exe.lower() or (ARCH == 'arm64' and p.base < 0x100000000): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
     if ARCH == 'arm64': a64_module(files[f], pfx, b); regs.append(pfx); _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot); continue
-    pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True, one_segment=len(order) > 48); regs.append(pfx)   # 255 sections at most
+    lt = len(order) > 200 and f not in _req   # 255 sections at most: past 200 libraries the optional ones become data
+    pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True, one_segment=len(order) > 48, late=lt); regs.append(pfx)
+    if lt: late.append(pfx)
     s = open(f'{B}/src/{pfx}.s').read().replace(f'{B}/src/', ''); open(f'{B}/src/{pfx}.s', 'w').write(s)
     _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot)
+  except (SystemExit, Exception) as e:
+    if f in _req: raise
+    if pfx in regs: regs.remove(pfx)
+    if pfx in late: late.remove(pfx)
+    print(f'not built ({e}): {f} - the program runs without it', flush=True)
 open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n'
+    + ''.join(f'extern const char {r}_lt[];\n' for r in late) + 'const void *const app_late[] = {' + ''.join(f'{r}_lt, ' for r in late) + '0};\n'
     + ('' if ARCH != 'arm64' else 'typedef struct { const w64_mod *m; const void *code; const uint8_t *img; } a64_reg;\n'
        + ''.join(f'extern const char {r}a_mod[]; extern const uint8_t {r}_img[];\n' for r in regs)
        + 'const a64_reg app_a64[] = {' + ''.join(f'{{&{r}_mod, {r}a_mod, {r}_img}}, ' for r in regs) + '{0}};\n'))

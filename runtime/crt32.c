@@ -87,16 +87,31 @@ CRT(malloc) { return A32(w32h_malloc(a[0])); }
 CRT(_malloc_crt) { return A32(w32h_malloc(a[0])); }
 CRT(calloc) { return A32(w32h_calloc(a[0], a[1])); }
 CRT(_calloc_crt) { return A32(w32h_calloc(a[0], a[1])); }
-CRT(realloc) { if (!a[0]) return A32(w32h_malloc(a[1])); if (!a[1]) { w32h_free(P(a[0])); return 0; } return A32(lo_realloc(P(a[0]), a[1], 0)); }
+static int heap_ptr(uint32_t *a, const char *how);
+CRT(realloc) {
+    if (!a[0]) return A32(w32h_malloc(a[1]));
+    if (!heap_ptr(a, "realloc")) return 0;
+    if (!a[1]) { lo_free(P(a[0])); return 0; }
+    return A32(lo_realloc(P(a[0]), a[1], 0));
+}
 CRT(_realloc_crt) { if (!a[0]) return A32(w32h_malloc(a[1])); return A32(lo_realloc(P(a[0]), a[1] ? a[1] : 1, 0)); }
 CRT(_recalloc) {
     uint64_t n = (uint64_t)a[1] * a[2]; if (n >= 0xf0000000u) return 0; uint32_t old = a[0] ? lo_size(P(a[0])) : 0;
     uint8_t *p = a[0] ? lo_realloc(P(a[0]), (uint32_t)n ? (uint32_t)n : 1, 0) : lo_alloc((uint32_t)n ? (uint32_t)n : 1, 1);
     if (p && n > old && a[0]) memset(p + old, 0, (size_t)(n - old)); return A32(p);
 }
-CRT(free) { w32h_free(P(a[0])); return 0; }
-CRT(_free_crt) { w32h_free(P(a[0])); return 0; }
-CRT(_msize) { return a[0] ? lo_size(P(a[0])) : (uint32_t)-1; }
+/* A pointer the C library never handed out is reported with the code that freed it and left alone, instead of the
+   heap reading its header out of page zero (Dungeon Crawl: free(0x46), signal 11 in lo_free) */
+int lo_owns(const void *p);
+static int heap_ptr(uint32_t *a, const char *how) {
+    if (lo_owns(P(a[0]))) return 1;
+    static int told; if (told++ < 16) { char where[160]; pe2_describe_code(a[-1], where, sizeof where);
+        fprintf(stderr, "pe2: %s of a pointer DAISY did not allocate: %#x, from %s\n", how, a[0], where); }
+    return 0;
+}
+CRT(free) { if (a[0] && heap_ptr(a, "free")) lo_free(P(a[0])); return 0; }
+CRT(_free_crt) { if (a[0] && heap_ptr(a, "free")) lo_free(P(a[0])); return 0; }
+CRT(_msize) { return a[0] && heap_ptr(a, "_msize") ? lo_size(P(a[0])) : (uint32_t)-1; }
 CRT(_expand) { return a[0] && a[1] <= lo_size(P(a[0])) ? a[0] : 0; }
 CRT(_heapmin) { return 0; }
 CRT(_heapchk) { return (uint32_t)-2; }   /* _HEAPOK */
@@ -579,8 +594,21 @@ static int hmode(const char *m, char *o) {
         case 'r': case 'w': case 'a': base = *p; break; case '+': plus = 1; break; case 'b': text = 0; break; case 't': text = 1; break; }
     o[k++] = base; if (plus) o[k++] = '+'; o[k] = 0; return text;
 }
-static char *hpath(uint32_t p) { return win2host(P(p)); }
-static char *hwpath(uint32_t p) { char *u = w2u(P(p)); char *h = win2host(u); free(u); return h; }
+/* a console name opens the process's own descriptor (/dev/fd/N opens a copy of it); runtime/pe2.h win_console_name */
+static char *con_path(int con) { return strdup(con == 1 ? "/dev/fd/0" : "/dev/fd/1"); }
+static char *hpath(uint32_t p) { int c = win_console_name(P(p)); return c ? con_path(c) : win2host(P(p)); }
+static char *hwpath(uint32_t p) { char *u = w2u(P(p)); int c = win_console_name(u); char *h = c ? con_path(c) : win2host(u); free(u); return h; }
+/* freopen of a standard stream onto the console it already is: nothing to do (freopen would close descriptor 0/1/2
+   first, and /dev/fd/N then names a closed descriptor) */
+/* Reopening the program's stdout or stderr onto a file (SDL 1.2's main makes stdout.txt and stderr.txt) gives the
+   program's stream a new file and leaves descriptors 1 and 2 alone: they carry DAISY's own log, and a freopen of the
+   host stream sent every later runtime line, crash reports too, into the game's folder (OpenArena went silent). */
+static FILE *std_reopen(const char *path, const char *mode, int slot) {
+    if (!path) return 0;
+    if (slot < 3 && strncmp(path, "/dev/fd/", 8)) return fopen(path, mode);
+    return freopen(path, mode, g_hf[slot]);
+}
+static int con_same(const char *name, int slot) { int c = win_console_name(name); return c && slot < 3 && (c == 1 ? slot == 0 : slot != 0); }
 static void wmode(uint32_t w, char *o) { const wc *s = P(w); int i = 0; for (; s[i] && i < 31; i++) o[i] = (char)s[i]; o[i] = 0; }
 static uint32_t do_fopen(char *path, const char *mode) {
     char m[8]; int text = hmode(mode, m); FILE *h = path ? fopen(path, m) : 0; int e = errno; free(path);
@@ -592,8 +620,8 @@ CRT(_wfopen) { char m[32]; wmode(a[1], m); return do_fopen(hwpath(a[0]), m); }
 CRT(_wfsopen) { char m[32]; wmode(a[1], m); return do_fopen(hwpath(a[0]), m); }
 CRT(fopen_s) { uint32_t f = do_fopen(hpath(a[1]), S(2)); *(uint32_t *)P(a[0]) = f; return f ? 0 : *perr(); }
 CRT(_wfopen_s) { char m[32]; wmode(a[2], m); uint32_t f = do_fopen(hwpath(a[1]), m); *(uint32_t *)P(a[0]) = f; return f ? 0 : *perr(); }
-CRT(freopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[8]; int text = hmode(S(1), m); char *p = hpath(a[0]); FILE *h = freopen(p, m, g_hf[i]); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
-CRT(_wfreopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[32], hm[8]; wmode(a[1], m); int text = hmode(m, hm); char *p = hwpath(a[0]); FILE *h = freopen(p, hm, g_hf[i]); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
+CRT(freopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[8]; int text = hmode(S(1), m); if (con_same(P(a[0]), i)) { g_text[i] = (uint8_t)text; return a[2]; } char *p = hpath(a[0]); FILE *h = std_reopen(p, m, i); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
+CRT(_wfreopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[32], hm[8]; wmode(a[1], m); int text = hmode(m, hm); { char *u = w2u(P(a[0])); int same = con_same(u, i); free(u); if (same) { g_text[i] = (uint8_t)text; return a[2]; } } char *p = hwpath(a[0]); FILE *h = std_reopen(p, hm, i); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
 CRT(_fdopen) { char m[8]; int text = hmode(S(1), m); FILE *h = fdopen((int)a[0], m); if (!h) { fail(); return 0; } return newf(h, text); }
 CRT(_wfdopen) { char m[32], hm[8]; wmode(a[1], m); int text = hmode(m, hm); FILE *h = fdopen((int)a[0], hm); if (!h) { fail(); return 0; } return newf(h, text); }
 CRT(tmpfile) { FILE *h = tmpfile(); if (!h) { fail(); return 0; } return newf(h, 0); }
@@ -846,6 +874,12 @@ CRT(_filelengthi64) { struct stat s; return fstat((int)a[0], &s) ? (fail(), (uin
 CRT(_commit) { return fsync((int)a[0]) ? fail() : 0; }
 CRT(_chsize) { return ftruncate((int)a[0], a[1]) ? fail() : 0; }
 CRT(_chsize_s) { return ftruncate((int)a[0], I64(a, 1)) ? (uint32_t)werr(errno) : 0; }
+/* a pipe between two descriptors of this process (VLC's interrupt and spawn code); _O_NOINHERIT keeps it from children */
+CRT(_pipe) {
+    int p[2]; if (pipe(p)) return fail();
+    if (a[2] & 0x80) { fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); }
+    ((uint32_t *)P(a[0]))[0] = (uint32_t)p[0]; ((uint32_t *)P(a[0]))[1] = (uint32_t)p[1]; return 0;
+}
 CRT(_dup) { int r = dup((int)a[0]); return r < 0 ? fail() : (uint32_t)r; }
 CRT(_dup2) { return dup2((int)a[0], (int)a[1]) < 0 ? fail() : 0; }
 CRT(_isatty) { return isatty((int)a[0]) ? 0x40 : 0; }
@@ -1071,6 +1105,9 @@ static int32_t g_daylight, g_timezone; static uint32_t g_tzname[2];
 CRT(_tzset) { tzset(); g_daylight = daylight; g_timezone = (int32_t)timezone; return 0; }
 DATA(d_daylight, "_daylight") { return A32(&g_daylight); }
 DATA(d_timezone, "_timezone") { return A32(&g_timezone); }
+/* the C library's error texts, a table of 43 strings as Microsoft's has (_sys_nerr entries) */
+static uint32_t g_errlist[43];
+DATA(d_sys_errlist, "_sys_errlist") { if (!g_errlist[0]) for (int i = 0; i < 43; i++) g_errlist[i] = A32(lodup(strerror(i))); return A32(g_errlist); }
 DATA(d_tzname, "_tzname") { if (!g_tzname[0]) { g_tzname[0] = A32(lodup(tzname[0])); g_tzname[1] = A32(lodup(tzname[1])); } return A32(g_tzname); }
 /* the ucrt forms are functions that return the same variables' addresses */
 CRT(__tzname) { if (!g_tzname[0]) { g_tzname[0] = A32(lodup(tzname[0])); g_tzname[1] = A32(lodup(tzname[1])); } return A32(g_tzname); }
@@ -1248,13 +1285,23 @@ CRT(_execute_onexit_table) {
     if (f) lo_free(P(f)); return 0;
 }
 static void die(uint32_t code) { fflush(0); K32("ExitProcess", code); _exit((int)code); }
-CRT(exit) { run_atexit(); die(a[0]); return 0; }
-CRT(_exit) { die(a[0]); return 0; }
-CRT(_Exit) { die(a[0]); return 0; }
-CRT(quick_exit) { run_list(&g_quick, &g_nquick); die(a[0]); return 0; }
+/* with PE2_TRACE, which code called exit (runtime/k32_core.c ExitProcess then says only the code) */
+extern __thread int pe2_exit_named;
+static void exit_from(const char *how, uint32_t *a) {
+    if (!getenv("PE2_TRACE")) return;
+    char where[160]; pe2_describe_code(a[-1], where, sizeof where);
+    fprintf(stderr, "crt: %s(%u) called from %s\n", how, a[0], where); pe2_exit_named = 1;
+}
+CRT(exit) { exit_from("exit", a); run_atexit(); die(a[0]); return 0; }
+CRT(_exit) { exit_from("_exit", a); die(a[0]); return 0; }
+CRT(_Exit) { exit_from("_Exit", a); die(a[0]); return 0; }
+CRT(quick_exit) { exit_from("quick_exit", a); run_list(&g_quick, &g_nquick); die(a[0]); return 0; }
 CRT(_cexit) { run_atexit(); return 0; }
 CRT(_c_exit) { fflush(0); return 0; }
-CRT(abort) { fprintf(stderr, "crt: abort() - the program stopped itself (abnormal program termination)\n"); die(3); return 0; }
+CRT(abort) {   /* a[-1] is the caller's return address: which of a program's many abort() calls it was */
+    char where[160]; pe2_describe_code(a[-1], where, sizeof where);
+    fprintf(stderr, "crt: abort() - the program stopped itself (abnormal program termination), called from %s\n", where); die(3); return 0;
+}
 CRT(terminate) { fprintf(stderr, "crt: terminate() - an exception was not caught\n"); die(3); return 0; }
 CRTN(terminate_cxx, "?terminate@@YAXXZ") { fprintf(stderr, "crt: terminate() - an exception was not caught\n"); die(3); return 0; }
 CRT(_purecall) { fprintf(stderr, "crt: pure virtual function call\n"); die(3); return 0; }
@@ -1545,3 +1592,12 @@ THISCALL(ti_ne, "??9type_info@@QBE_NABV0@@Z", 1) { return strcmp((char *)P(ecx()
 THISCALL(ti_ne2, "??9type_info@@QBEHABV0@@Z", 1) { return strcmp((char *)P(ecx() + 8), (char *)P(a[0] + 8)) != 0; }
 THISCALL(ti_before, "?before@type_info@@QBEHABV1@@Z", 1) { return strcmp((char *)P(ecx() + 8), (char *)P(a[0] + 8)) < 0; }
 THISCALL(ti_before2, "?before@type_info@@QBE_NABV1@@Z", 1) { return strcmp((char *)P(ecx() + 8), (char *)P(a[0] + 8)) < 0; }
+
+#ifndef __aarch64__
+/* setjmp/longjmp: runtime/glue.s, called straight from the program's code (data imports: the import table gets the
+   glue's own address). The arm64 pair lives in runtime/arm64/glue.c, which can reach the emulated registers. */
+void pe2_setjmp32(void), pe2_longjmp32(void);
+PE2_REG(msvcrt, _setjmp, 0, 0, PE2_DATA) { return (uint32_t)(uintptr_t)pe2_setjmp32; }
+PE2_REG(msvcrt, _setjmp3, 0, 0, PE2_DATA) { return (uint32_t)(uintptr_t)pe2_setjmp32; }
+PE2_REG(msvcrt, longjmp, 0, 0, PE2_DATA) { return (uint32_t)(uintptr_t)pe2_longjmp32; }
+#endif

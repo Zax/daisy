@@ -210,7 +210,15 @@ static WINAPI64 uint32_t taskdlg(const uint8_t *c, int *btn_, int *rad, int *ver
 ORD(comctl32, 17, icv) ORD(comctl32, 345, taskdlg) ORD(comctl32, 380, loadmetric) ORD(comctl32, 381, loadscaled) ORD(comctl32, 410, setsub) ORD(comctl32, 411, getsub) ORD(comctl32, 412, remsub) ORD(comctl32, 413, defsub)
 W64ADDRN(comctl32, InitCommonControlsEx, icc, 1) W64ADDRN(comctl32, InitCommonControls, icv, 0) W64ADDRN(comctl32, TaskDialogIndirect, taskdlg, 4) W64ADDRN(comctl32, SetWindowSubclass, setsub, 4) W64ADDRN(comctl32, RemoveWindowSubclass, remsub, 3) W64ADDRN(comctl32, DefSubclassProc, defsub, 4) W64ADDRN(comctl32, LoadIconMetric, loadmetric, 4) W64ADDRN(comctl32, LoadIconWithScaleDown, loadscaled, 5)
 W64(comctl32, _TrackMouseEvent, int, const uint8_t *p) { return w_user32_TrackMouseEvent(p); }
-W64(comctl32, CreateToolbarEx, void *, void *h, uint32_t st, uint32_t id, int nb, void *inst, uint64_t bid, const uint8_t *b, int n, int dx, int dy, int bx, int by, uint32_t sz_) { w64win *w = mkwin("ToolbarWindow32", 1, 0, 0, st | 0x40000000, 0, 0, 100, 26, W(h), (void *)(uint64_t)id, inst, 0); if (w) { wsend(w, 0x414, n, (int64_t)b); wsend(w, 0x421, 0, 0); } return w; }
+W64(comctl32, CreateToolbarEx, void *, void *h, uint32_t st, uint32_t id, int nb, void *inst, uint64_t bid, const uint8_t *b, int n, int dx, int dy, int bx, int by, uint32_t sz_) { w64win *w = mkwin("ToolbarWindow32", 1, 0, 0, st | 0x40000000, 0, 0, 100, 26, W(h), (void *)(uint64_t)id, inst, 0); if (w) {
+#ifdef DAISY_W32   /* the program's 20-byte TBBUTTONs, widened to the layout the toolbar reads */
+    uint8_t *wb = n > 0 ? calloc((size_t)n, 32) : 0;
+    for (int i = 0; wb && i < n; i++) { const uint8_t *q = b + 20 * i; uint8_t *d = wb + 32 * i; memcpy(d, q, 10); uint64_t v = w32_px(*(const uint32_t *)(q + 12)); memcpy(d + 16, &v, 8); v = w32_px(*(const uint32_t *)(q + 16)); memcpy(d + 24, &v, 8); }
+    wsend(w, 0x414, wb ? n : 0, (int64_t)wb); free(wb);
+#else
+    wsend(w, 0x414, n, (int64_t)b);
+#endif
+    wsend(w, 0x421, 0, 0); } return w; }
 W64(comctl32, CreateStatusWindowW, void *, int st, const uint16_t *t, void *h, uint32_t id) { return mkwin("msctls_statusbar32", 1, 0, 0, st, 0, 0, 100, 22, W(h), (void *)(uint64_t)id, 0, 0); }
 W64(comctl32, PropertySheetW, int64_t, void *p) { fprintf(stderr, "w64: property sheet not built\n"); return -1; }
 /* ---- the rest of a desktop program's needs */

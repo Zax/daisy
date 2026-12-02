@@ -26,7 +26,9 @@
 #define DAISY_W32 1
 #include "../w64/w64.h"
 
-#define W32_SX(v) ((uint32_t)(v) >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)(uint32_t)(v) : (uint64_t)(uint32_t)(v))
+/* a function, not a macro: as a macro it evaluated its argument twice, so W32_PX(pe2_callback(...)) ran every program
+   callback twice on x86-64 (WinMerge's PNG stream was read to its end by the first IStream::Read, the second got 0 bytes) */
+static inline uint64_t W32_SX(uint32_t v) { return v >= 0xc0000000u ? (uint64_t)(int64_t)(int32_t)v : (uint64_t)v; }
 /* A 32-bit value that may be a pointer, widened for the 64-bit layer. On x86-64 guest memory is the low 4 GB, so it
    is W32_SX. On arm64 guest memory is the 4 GB window at pe2_mem (4 GB aligned), so a pointer is pe2_mem | v: its low
    32 bits stay v, so LOWORD/HIWORD and (int) views of a value that was not a pointer still read the same.
@@ -90,6 +92,7 @@ static lay g_lays[] = {
     {"WNDCLASS", "i p i i p p p p p p"},
     {"WNDCLASSEX", "z i p i i p p p p p p p"},
     {"CREATESTRUCT", "p p p p i i i i i p p i"},
+    {"BITMAPDATA", "i i i i p p"},
     {"WINDOWPOS", "p p i i i i i"},
     {"NCCALCSIZE", "12i *WINDOWPOS"},
     {"PAINTSTRUCT", "p i 4i i i 32b"},
@@ -130,6 +133,7 @@ static lay g_lays[] = {
     {"NMTVDISPINFO", "@NMHDR @TVITEM"},
     {"TBBUTTON", "i i b b p p"},
     {"TBADDBITMAP", "p p"},
+    {"COMBOBOXEXITEM", "i p p i i i i i p"},
     {"TBREPLACEBITMAP", "p p p p i"},
     {"TBBUTTONINFO", "z i i i b b w p p i"},
     {"NMTOOLBAR", "@NMHDR i @TBBUTTON i p 4i"},
@@ -303,6 +307,8 @@ static const mrule g_mr[] = {
     {0x110d, 0x110d, "SysTreeView32", "TVITEMEX", 0}, {0x113f, 0x113f, "SysTreeView32", "TVITEMEX", 0},
     {0x1111, 0x1111, "SysTreeView32", "TVHITTESTINFO", M_OUT}, {0x1115, 0x1115, "SysTreeView32", "TVSORTCB", 0},
     {0x1104, 0x1104, "SysTreeView32", "TVRECT", M_OUT | M_RAW16},
+    /* ComboBoxEx: CBEM_INSERTITEMA/W, CBEM_SETITEMA/W */
+    {0x401, 0x401, "ComboBoxEx32", "COMBOBOXEXITEM", 0}, {0x40b, 0x40c, "ComboBoxEx32", "COMBOBOXEXITEM", 0}, {0x405, 0x405, "ComboBoxEx32", "COMBOBOXEXITEM", 0},
     /* toolbar */
     {0x414, 0x414, "ToolbarWindow32", "TBBUTTON", M_ARR}, {0x444, 0x444, "ToolbarWindow32", "TBBUTTON", M_ARR},
     {0x415, 0x415, "ToolbarWindow32", "TBBUTTON", 0}, {0x443, 0x443, "ToolbarWindow32", "TBBUTTON", 0},
@@ -459,7 +465,22 @@ uint64_t w32_gcall(void *fn, int n, const uint64_t *args) {
     if (!pe2_teb) { once_log("gcall-main", "a program callback on a thread without one"); return 0; }
     uint32_t a[16]; if (n > 16) n = 16;
     for (int i = 0; i < n; i++) { a[i] = (uint32_t)args[i]; if (W32_HI(args[i])) once_log("gcall-arg", "callback argument %d above 4 GB (%#llx)", i, (unsigned long long)args[i]); }
+    /* one of our own natives (a COM method of an object we made: the stream GDI+ reads): call it directly. Through
+       pe2_callback its stub ran twice, and the second IStream::Read found the stream already at its end */
+    if (is_stub(W32_G(p))) { pe2_fn nf = pe2_native_at((uint32_t)W32_G(p)); if (nf) return W32_PX((uint32_t)nf(a)); }
     return W32_PX(pe2_callback((uint32_t)W32_G(p), a, (uint32_t)n));
+}
+/* a WH_CBT hook in the program, called with HCBT_CREATEWND: the CREATESTRUCT goes down to its 32-bit layout as for
+   WM_NCCREATE, inside a 32-bit CBT_CREATEWND { lpcs, hwndInsertAfter } (MFC attaches its window object here) */
+/* a 32-bit value the program stored (a COM vtable entry, say), widened to the 64-bit layer's pointer form */
+uint64_t w32_px(uint32_t v) { return W32_PX(v); }
+void *w32_low(const void *p, size_t n);
+int64_t w32_cbtcall(void *fn, int code, void *h, uint64_t *cs) {
+    uintptr_t p = (uintptr_t)fn; if (!is_guest(p) || !pe2_teb) return 0;
+    cvset s; cv_begin(&s); uint64_t w = 0, l = (uint64_t)(uintptr_t)cs; msg_conv(&s, 0, (uint64_t)(uintptr_t)h, 0x81, &w, &l, 0);
+    uint32_t cc[2] = {(uint32_t)l, 0}; uint32_t *lc = w32_low(cc, sizeof cc);
+    uint32_t a[3] = {(uint32_t)code, (uint32_t)(uintptr_t)h, (uint32_t)(uintptr_t)lc};
+    uint64_t r = pe2_callback((uint32_t)W32_G(p), a, 3); cv_end(&s); return (int64_t)(int32_t)r;
 }
 /* a copy below 4 GB of a buffer a callback reads (only needed when the buffer is on a stack above it) */
 void *w32_low(const void *p, size_t n) {
@@ -496,6 +517,7 @@ static const fconv g_fc[] = {
     {"ChooseFontW", 0, "CHOOSEFONT", 1}, {"ChooseFontA", 0, "CHOOSEFONT", 1},
     {"SHBrowseForFolderW", 0, "BROWSEINFO", 1}, {"SHBrowseForFolderA", 0, "BROWSEINFO", 1},
     {"ShellExecuteExW", 0, "SHELLEXECUTEINFO", 1}, {"ShellExecuteExA", 0, "SHELLEXECUTEINFO", 1},
+    {"GdipBitmapLockBits", 4, "BITMAPDATA", 1}, {"GdipBitmapUnlockBits", 1, "BITMAPDATA", 0},
 };
 /* functions whose POINT argument is passed by value (two 32-bit stack slots, one 64-bit register) */
 static const char *const g_ptfn[] = {"WindowFromPoint", "ChildWindowFromPoint", "ChildWindowFromPointEx", "RealChildWindowFromPoint",
@@ -553,6 +575,15 @@ static void desc_prepare(w32_desc *d, w32_reg *r) {
     for (size_t i = 0; i < sizeof g_ppcnt / sizeof *g_ppcnt; i++) if (!strcmp(g_ppcnt[i].fn, d->name)) c->cnt[g_ppcnt[i].arg] = (int8_t)g_ppcnt[i].cnt;
     c->rt = !d->ret || !d->ret[0] ? 0 : strchr(d->ret, '*') ? 1 : !strcmp(d->ret, "void") ? 2 : !strcmp(d->ret, "uint16_t") ? 3 : !strcmp(d->ret, "int16_t") ? 4 : 0;
     d->nargs = c->np; r->argbytes = 4u * (uint32_t)slots;
+    /* The argument bytes the caller's stdcall expects come from Windows, not from our parameter list: a stub written
+       with no parameters (user32.m's NON/YES1: RegisterTouchWindow, ...) popped nothing, and the program's stack
+       stayed 8 bytes low. SDL's SetupWindowData then returned through its window height (AssaultCube: "indirect
+       branch to 0x438"). */
+    int32_t want = d->sig && d->sig[0] != '#' ? pe2_api_bytes(d->dll, d->name) : -1;
+    if (want >= 0 && (uint32_t)want != r->argbytes) {
+        if (getenv("PE2_TRACE")) fprintf(stderr, "w32: %s!%s pops %d bytes (its parameter list has %u)\n", d->dll, d->name, want, r->argbytes);
+        r->argbytes = (uint32_t)want;
+    }
 }
 /* runs before main: the loader reads each entry's argument byte count when it starts */
 __attribute__((constructor)) static void w32_prepare_all(void) {
@@ -675,12 +706,17 @@ NATIVE(user32, DefWindowProcW, 4) { NF(f, "user32.dll", "DefWindowProcW"); retur
 NATIVE(user32, DefWindowProcA, 4) { NF(f, "user32.dll", "DefWindowProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
 NATIVE(user32, DefDlgProcW, 4) { NF(f, "user32.dll", "DefDlgProcW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
 NATIVE(user32, DefDlgProcA, 4) { NF(f, "user32.dll", "DefDlgProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
-/* MDI frames and children are not supported: their default procedures behave like DefWindowProc */
-NATIVE(user32, DefFrameProcW, 5) { once_log("mdi", "DefFrameProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcW"); return msg_in(f, a[0], a[2], a[3], a[4]); }
-NATIVE(user32, DefFrameProcA, 5) { once_log("mdi", "DefFrameProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcA"); return msg_in(f, a[0], a[2], a[3], a[4]); }
-NATIVE(user32, DefMDIChildProcW, 4) { once_log("mdi", "DefMDIChildProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
-NATIVE(user32, DefMDIChildProcA, 4) { once_log("mdi", "DefMDIChildProc: MDI is not supported, treated as DefWindowProc"); NF(f, "user32.dll", "DefWindowProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
-NATIVE(user32, TranslateMDISysAccel, 2) { return 0; }   /* no MDI children, so no MDI accelerator applies */
+/* MDI (w64/mdi.h): the frame's default procedure also takes the client window, so it gets its own conversion */
+typedef WINAPI64 int64_t (*fproc64)(void *, void *, uint32_t, uint64_t, int64_t);
+static uint64_t frame_in(void *fn, uint32_t h, uint32_t c, uint32_t m, uint32_t wp, uint32_t lp) {
+    if (!fn) return 0; cvset s; cv_begin(&s); uint64_t w = W32_PX(wp), l = W32_PX(lp); msg_conv(&s, 1, h, m, &w, &l, 0);
+    int64_t r = ((fproc64)fn)((void *)(uintptr_t)W32_PX(h), (void *)(uintptr_t)W32_PX(c), m, w, (int64_t)l); cv_end(&s); return (uint32_t)r;
+}
+NATIVE(user32, DefFrameProcW, 5) { NF(f, "user32.dll", "DefFrameProcW"); return frame_in(f, a[0], a[1], a[2], a[3], a[4]); }
+NATIVE(user32, DefFrameProcA, 5) { NF(f, "user32.dll", "DefFrameProcA"); return frame_in(f, a[0], a[1], a[2], a[3], a[4]); }
+NATIVE(user32, DefMDIChildProcW, 4) { NF(f, "user32.dll", "DefMDIChildProcW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
+NATIVE(user32, DefMDIChildProcA, 4) { NF(f, "user32.dll", "DefMDIChildProcA"); return msg_in(f, a[0], a[1], a[2], a[3]); }
+NATIVE(user32, TranslateMDISysAccel, 2) { return 0; }   /* Ctrl+F4 / Ctrl+F6 reach the program's own accelerators */
 static uint64_t callwp(uint32_t *a, int ansi) {
     uintptr_t p = a[0]; if (!p) return 0;
     if (is_guest(p) && !wp_native(p)) return (uint32_t)pe2_callback((uint32_t)p, a + 1, 4);   /* the program's own procedure */
@@ -743,13 +779,34 @@ void pe2_set_mode(uint32_t h, int mw, int mh) { (void)h; (void)mw; (void)mh; }
 void pe2_pump_events(void) {}
 void pe2_autoclick_frame(uint64_t f) { (void)f; }
 int pe2_autoclick_pos(int32_t *x, int32_t *y) { (void)x; (void)y; return 0; }
-void pe2_dik_event(uint8_t scan, int down) { (void)scan; (void)down; }
-int pe2_dik_pop(uint8_t *scan, int *down, uint32_t *time, uint32_t *seq) { (void)scan; (void)down; (void)time; (void)seq; return 0; }
 void pe2_set_mouse_capture(int on) { (void)on; }
-/* DirectInput state the classic runtime keeps (its keyboard and mouse come from the window layer there); here
-   DirectInput reads no keys or motion */
+/* DirectInput's keyboard and mouse state (runtime/client_misc.c reads it), fed by the window layer's event pump through
+   w64_input_tap (w64/user32.m). It used to stay empty here, so a DirectInput program on this layer read no keys, no
+   motion and no clicks (TrackMania's menus) */
 uint8_t pe2_dik[256], pe2_vk[256], pe2_mouse_btn[8], pe2_mouse_press[8];
 int32_t pe2_mouse_dx, pe2_mouse_dy, pe2_mouse_dz;
+typedef struct { uint8_t scan, down; uint32_t time, seq; } w32kev;
+static w32kev g_w32kb[256]; static uint32_t g_w32kh, g_w32kt, g_w32kseq;
+void pe2_dik_event(uint8_t scan, int down) {
+    if ((g_w32kt + 1) % 256 == g_w32kh) g_w32kh = (g_w32kh + 1) % 256;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_w32kb[g_w32kt] = (w32kev){scan, (uint8_t)down, (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000), g_w32kseq++}; g_w32kt = (g_w32kt + 1) % 256;
+}
+int pe2_dik_pop(uint8_t *scan, int *down, uint32_t *time, uint32_t *seq) {
+    if (g_w32kh == g_w32kt) return 0;
+    w32kev e = g_w32kb[g_w32kh]; g_w32kh = (g_w32kh + 1) % 256;
+    *scan = e.scan; *down = e.down; *time = e.time; *seq = e.seq; return 1;
+}
+extern void (*w64_input_tap)(int kind, int a, int b);
+static void w32_input_tap(int kind, int a, int b) {
+    static int lg = -1; if (lg < 0) lg = getenv("PE2_INPUTLOG") != 0;
+    if (lg && kind != 2) fprintf(stderr, "pe2: input %d %d %d\n", kind, a, b);
+    if (kind == 0 && a > 0 && a < 256) { pe2_dik[a] = b ? 0x80 : 0; pe2_dik_event((uint8_t)a, b); }
+    else if (kind == 1 && a >= 0 && a < 8) { pe2_mouse_btn[a] = b ? 0x80 : 0; if (b) pe2_mouse_press[a] = 0x80; }
+    else if (kind == 2) { pe2_mouse_dx += a; pe2_mouse_dy += b; }
+    else if (kind == 3) pe2_mouse_dz += a;
+}
+__attribute__((constructor)) static void w32_input_init(void) { w64_input_tap = w32_input_tap; }
 int pe2_mouse_captured;
 
 /* ================= window-interface functions the 64-bit layer does not have ================= */
@@ -762,6 +819,16 @@ NATIVE(user32, CharPrevW, 2) { return a[1] > a[0] ? a[1] - 2 : a[0]; }
 NATIVE(user32, ActivateKeyboardLayout, 2) { return 0x04090409; }
 NATIVE(user32, LoadKeyboardLayoutW, 2) { return 0x04090409; }
 NATIVE(user32, GetKeyboardLayoutNameW, 1) { u2w("00000409", P(a[0]), 9); return 1; }
+/* the A and Ex forms SDL 1.2 uses for its key table: the layout argument is ignored (there is one) */
+NATIVE(user32, MapVirtualKeyExA, 3) { NFN(WINAPI64 uint32_t (*)(uint32_t, uint32_t), mv, "user32.dll", "MapVirtualKeyW"); return mv(a[0], a[1]); }
+NATIVE(user32, MapVirtualKeyExW, 3) { NFN(WINAPI64 uint32_t (*)(uint32_t, uint32_t), mv, "user32.dll", "MapVirtualKeyW"); return mv(a[0], a[1]); }
+NATIVE(user32, ToAsciiEx, 6) {   /* letters follow shift and caps lock in the key state, digits and space as they are */
+    uint32_t vk = a[0]; const uint8_t *ks = a[2] ? P(a[2]) : 0; int up = ks && (((ks[0x10] & 0x80) != 0) ^ (ks[0x14] & 1)); char c = 0;
+    if (vk >= 'A' && vk <= 'Z') c = up ? (char)vk : (char)(vk + 32); else if (vk >= '0' && vk <= '9') c = (char)vk; else if (vk == 0x20) c = ' ';
+    else if (vk == 0x0d) c = '\r'; else if (vk == 0x08) c = '\b'; else if (vk == 0x09) c = '\t'; else if (vk == 0x1b) c = 0x1b;
+    if (!c) return 0; *(uint16_t *)P(a[3]) = (uint8_t)c; return 1;
+}
+NATIVE(user32, ToAscii, 5) { uint32_t b[6] = {a[0], a[1], a[2], a[3], a[4], 0}; return n_user32_ToAsciiEx(b); }
 /* not inside a message sent from another thread: there is nothing to reply to */
 NATIVE(user32, ReplyMessage, 1) { return 0; }
 NATIVE(user32, CreateIcon, 7) {

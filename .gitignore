@@ -4,3 +4,4 @@ build/
 w64/steam_gen.h
 w64/steam_structs.h
 w64/steam_tables.commit
+__pycache__/

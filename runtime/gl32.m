@@ -67,6 +67,9 @@ NATIVE(opengl32, wglMakeCurrent, 2) {
 NATIVE(opengl32, wglGetCurrentContext, 0) { return t_hglrc; }
 NATIVE(opengl32, wglGetCurrentDC, 0) { return (uint32_t)(uintptr_t)t_dc; }
 NATIVE(opengl32, wglShareLists, 2) { return 1; }
+NATIVE(opengl32, glTexStorage1D, 4) { glc_TexStorage1D(a[0], (GLsizei)a[1], a[2], (GLsizei)a[3]); return 0; }
+NATIVE(opengl32, glTexStorage2D, 5) { glc_TexStorage2D(a[0], (GLsizei)a[1], a[2], (GLsizei)a[3], (GLsizei)a[4]); return 0; }
+NATIVE(opengl32, glTexStorage3D, 6) { glc_TexStorage3D(a[0], (GLsizei)a[1], a[2], (GLsizei)a[3], (GLsizei)a[4], (GLsizei)a[5]); return 0; }
 NATIVE(opengl32, wglGetProcAddress, 1) {
     const char *n = P(a[0]); uint32_t f = n ? pe2_native_find("opengl32.dll", n) : 0;
     if (glc_trace() && !f) fprintf(stderr, "gl: wglGetProcAddress(%s) = 0\n", n ? n : "(null)");

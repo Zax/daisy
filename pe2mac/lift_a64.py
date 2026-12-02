@@ -171,7 +171,16 @@ class Lifter:
         if m.index:
             ix = self.areg(self.reg(m.index))
             parts.append(f'{ix} * {m.scale}u' if m.scale != 1 else ix)
-        if m.disp or not parts:
+        mv = getattr(self.rw, 'moved', None)
+        if mv and parts and abs(m.disp) >= 0x10000:
+            # an image address beside an index register (Disc64.rebase), whole (leaq 0x62b920(%r11)) or split between
+            # the constant and the index (leaq 0x39c120(%r11), the sum lands in .bss) - or a large struct offset
+            # beside a pointer (a 75 MB .bss puts offsets like 0x11cdc60 inside the image's range). Every pointer on
+            # arm64 sits above 4 GB, so the values decide: registers below 4 GB whose sum lands in the image move
+            rs = ' + '.join(parts)
+            parts.append(f'({hx64(m.disp)} + ((uint64_t)({rs}) + 0x100000000ull < 0x200000000ull && '
+                         f'(uint64_t)({rs}) + {hx64(m.disp)} - {hx64(mv[0] - 0x1000)} < {hx64(mv[1] - mv[0] + 0x1000)} ? {hx64(mv[2])} : 0))')
+        elif m.disp or not parts:
             parts.append(hx(m.disp) if self.bits == 32 else hx64(m.disp))
         seg = m.segment
         if not lea and seg == (X.X86_REG_FS if self.bits == 32 else X.X86_REG_GS):
@@ -212,6 +221,17 @@ class Lifter:
             return f'({base} & {MASK[s]})'
         if op.type == X.X86_OP_IMM:
             v = op.imm & {1: 0xff, 2: 0xffff, 4: 0xffffffff, 8: 0xffffffffffffffff}[size]
+            mv = getattr(self.rw, 'moved', None)
+            if mv and size == 8 and self.cur.mnemonic in ('add', 'mov', 'push') and mv[0] <= v < mv[1] \
+                    and any(a0 <= v - (mv[0] - 0x1000) < a1 for a0, a1 in mv[3]):
+                # a 64-bit image address made by arithmetic, inside data the file holds (Disc64.rebase); added to a
+                # register, it moves only when that register holds an index, as in ea()
+                d0 = self.cur.operands[0]
+                if self.cur.mnemonic == 'add' and d0.type == X.X86_OP_REG:
+                    r = f'(uint64_t){self.rd(d0, 8)}'
+                    return (f'({hx64(v)} + ({r} + 0x100000000ull < 0x200000000ull && {r} + {hx64(v)} - {hx64(mv[0] - 0x1000)} '
+                            f'< {hx64(mv[1] - mv[0] + 0x1000)} ? {hx64(mv[2])} : 0))')
+                v += mv[2]
             return hx64(v) if size == 8 else hx(v)
         if op.type == X.X86_OP_MEM:
             return f'LD{8 * size}(M, {self.ea(op)})'
@@ -718,11 +738,11 @@ class Lifter:
         return ['edi = LD32(M, esp); esi = LD32(M, esp + 4); ebp = LD32(M, esp + 8); ebx = LD32(M, esp + 16);',
                 'edx = LD32(M, esp + 20); ecx = LD32(M, esp + 24); eax = LD32(M, esp + 28); esp += 32;']
 
-    def i_pushfd(self, i, o): return self.push(f'({EFL}) | 0x202u | (c->df << 10)')
+    def i_pushfd(self, i, o): return self.push(f'({EFL}) | 0x202u | (c->df << 10) | c->idf')
     i_pushfq = i_pushfd
     def i_popfd(self, i, o):
         SP, W = self.SP, self.W
-        return [f'{{ uint32_t fl = (uint32_t)LD{8 * W}(M, {SP}); {SP} += {W}; c->df = (fl >> 10) & 1u;', self.raw('fl & FL_ARITH'), '}']
+        return [f'{{ uint32_t fl = (uint32_t)LD{8 * W}(M, {SP}); {SP} += {W}; c->df = (fl >> 10) & 1u; c->idf = fl & 0x200000u;', self.raw('fl & FL_ARITH'), '}']
     i_popfq = i_popfd
 
     def i_leave(self, i, o):
@@ -1575,8 +1595,8 @@ class Disc64:
         if not n:
             # a program built without relocations (older MinGW-w64: base 0x400000, relocations stripped). Apple silicon
             # reserves the first 4 GB of every process, so it cannot stay at its own address. Its code is
-            # position-independent (RIP-relative; measured on Rocks'n'Diamonds: no absolute image address in any code
-            # operand), so what pins it is the 64-bit pointers in its data: every aligned quadword outside the code
+            # mostly position-independent (RIP-relative; the few absolute code operands are moved at the end), and what
+            # pins it is the 64-bit pointers in its data: every aligned quadword outside the code
             # that holds an address inside the image is one of those (vtables, pointer tables, the TLS and load
             # config directories), and is moved as a relocation would move it.
             if not getattr(self, 'guess_relocs', False):
@@ -1595,12 +1615,33 @@ class Disc64:
                 iv += 20
             def skipped(a): return any(s0 <= a < s1 for s0, s1 in skip)
             for _, va, sz, _, _, ch in pe.secs:
-                if ch & 0x20000000: continue
+                if ch & 0x20000000:
+                    # MinGW keeps its constructor and destructor lists in the code section (__CTOR_LIST__ and
+                    # __DTOR_LIST__ at the end of .text: -1, the functions, 0). Rocks'n'Diamonds' start-up called an
+                    # unmoved constructor at its old address
+                    for a in range(va, min(va + sz, pe.size) - 15, 8):
+                        if struct.unpack_from('<Q', pe.img, a)[0] != 2 ** 64 - 1: continue
+                        e, ok = a + 8, []
+                        while e + 8 <= min(va + sz, pe.size):
+                            v = struct.unpack_from('<Q', pe.img, e)[0]
+                            if not v: break
+                            if not (lo + 0x1000 <= v < hi): ok = None; break
+                            ok.append(e); e += 8
+                        if ok and e + 8 <= min(va + sz, pe.size) and len(ok) <= 4096:
+                            for q in ok: struct.pack_into('<Q', pe.img, q, struct.unpack_from('<Q', pe.img, q)[0] + delta); k += 1
+                    continue
+                # the image base itself is a pointer too when it sits in read-only data: MinGW's .refptr.__ImageBase
+                # (Rocks'n'Diamonds' start-up reads the "MZ" through it). Elsewhere a bare 0x400000 is more likely a size
+                lo1 = lo if not ch & 0x80000000 else lo + 0x1000
                 for a in range(va, min(va + sz, pe.size) - 7, 8):
                     v = struct.unpack_from('<Q', pe.img, a)[0]
-                    if lo + 0x1000 <= v < hi and skipped(a): continue
-                    if lo + 0x1000 <= v < hi: struct.pack_into('<Q', pe.img, a, v + delta); k += 1
+                    if lo1 <= v < hi and skipped(a): continue
+                    if lo1 <= v < hi: struct.pack_into('<Q', pe.img, a, v + delta); k += 1
             print(f'{os.path.basename(pe.path)}: no relocations; moved {k} pointers in its data to {base:#x}')
+            # its code is not position-independent either: array indexing names image addresses beside a register
+            # (Rocks'n'Diamonds: leaq 0x62b920(%r11), testb $8, 0x6cf70f(%rsi), and addq $0x62b920, %r11 to make a
+            # loop's end - its config suffix tables went unread and its list check failed); Lifter.ea and rd move them
+            self.moved = (lo + 0x1000, hi, delta, [(va, va + min(sz, raw)) for _, va, sz, raw, _, ch in pe.secs if raw])
             pe.base = base
             return
         while r < end:
@@ -1687,7 +1728,24 @@ class Disc64:
         if h + 4 > L: return []
         fi = struct.unpack_from('<I', img, h)[0]
         if not 0 < fi < L - 16: return []
-        if struct.unpack_from('<I', img, fi)[0] in (0x19930520, 0x19930521, 0x19930522): return []   # FH3: funclet returns it
+        if struct.unpack_from('<I', img, fi)[0] in (0x19930520, 0x19930521, 0x19930522):
+            # __CxxFrameHandler3: the continuation is what the catch funclet returns, but the funclets themselves (the
+            # unwind actions and each catch's addressOfHandler) can be jump thunks of an incrementally linked program that
+            # nothing else reaches (supertux.exe: a catch(...) through a thunk at 0x140013557)
+            out = []
+            try:
+                _, maxst, um, ntry, tm = struct.unpack_from('<IiIII', img, fi)
+                for k in range(maxst if 0 < maxst <= 65536 and 0 < um < L else 0):
+                    act = struct.unpack_from('<I', img, um + 8 * k + 4)[0]
+                    if act and self.in_code(act): out.append(act)
+                for k in range(ntry if 0 < ntry <= 4096 and 0 < tm < L else 0):
+                    nc, ha = struct.unpack_from('<iI', img, tm + 20 * k + 12)
+                    for c in range(nc if 0 < nc <= 256 and 0 < ha < L else 0):
+                        h = struct.unpack_from('<I', img, ha + 20 * c + 12)[0]
+                        if h and self.in_code(h): out.append(h)
+            except struct.error:
+                pass
+            return out
         neg = (1, 2, 1, 3, 1, 2, 1, 4, 1, 2, 1, 3, 1, 2, 1, 5)
         def uns(p):
             n = neg[img[p] & 15]; v = struct.unpack_from('<I', img, p + n - 4)[0]   # the 4 bytes that end the field
@@ -1723,13 +1781,34 @@ class Disc64:
                     if th & 1: _, q = uns(q)
                     if th & 2: _, q = sint(q)
                     if th & 4: _, q = uns(q)
-                    _, q = sint(q)
+                    # the catch funclet: usually in .pdata already, but an incrementally linked program points the
+                    # table at its jump thunk, which nothing else reaches (supertux.exe called one that was not lifted)
+                    c, q = sint(q)
+                    if self.in_code(c): out.append(c)
                     for _ in range((th >> 4) & 3):
                         if th & 8: c, q = sint(q)
                         else: c, q = uns(q); c += begin
                         if begin <= c < end + 0x10000 and self.in_code(c): out.append(c)
         except (struct.error, IndexError):
             return out
+        return out
+
+    def throw_targets(self, ti):
+        """the code a ThrowInfo names (vcruntime's ehdata: attributes, pmfnUnwind, pForwardCompat, pCatchableTypeArray;
+        each CatchableType: properties, pType, mdisp, pdisp, vdisp, sizeOrOffset, copyFunction), or [] when ti is not one"""
+        img = self.pe.img; L = len(img)
+        if self.in_code(ti) or not 0 < ti <= L - 16: return []
+        attrs, unw, fwd, cta = struct.unpack_from('<IIII', img, ti)
+        if attrs >= 0x20 or (unw and not self.in_code(unw)) or (fwd and not self.in_code(fwd)) or not 0 < cta <= L - 4: return []
+        n = struct.unpack_from('<I', img, cta)[0]
+        if not 1 <= n <= 64 or cta + 4 + 4 * n > L: return []
+        out = [x for x in (unw, fwd) if x]
+        for k in range(n):
+            ct = struct.unpack_from('<I', img, cta + 4 + 4 * k)[0]
+            if not 0 < ct <= L - 28: return []
+            props, ptype, _, pdisp, _, size, copy = struct.unpack_from('<IIiiiII', img, ct)
+            if props >= 0x20 or not 0 < ptype < L or pdisp < -1 or size >= 1 << 24 or (copy and not self.in_code(copy)): return []
+            if copy: out.append(copy)
         return out
 
     def discover(self):
@@ -1778,6 +1857,13 @@ class Disc64:
                         and self.insns[order[k + 1]].mnemonic == 'ret':
                     t = i.address + i.size + i.operands[1].mem.disp - pe.base
                     if self.in_code(t): new.add(t)
+                # a C++ throw (lea rdx, [ThrowInfo]; call _CxxThrowException): the thrown object's destructor and each
+                # catchable type's copy constructor are called by vcruntime through these tables alone, and an
+                # incrementally linked program names jump thunks there that nothing else reaches (supertux.exe: the
+                # destructor thunk at 0x140013557, run after a catch)
+                if i.mnemonic == 'lea' and i.operands[1].type == X.X86_OP_MEM and i.operands[1].mem.base == X.X86_REG_RIP \
+                        and i.operands[0].reg == X.X86_REG_RDX:
+                    new.update(self.throw_targets(i.address + i.size + i.operands[1].mem.disp - pe.base))
             new -= self.entries
             if not new: break
             self.entries.update(new)
@@ -1802,6 +1888,7 @@ class Disc64:
         order = sorted(ins); at = {r: k for k, r in enumerate(order)}
         pr, psz = pe.dirs[3]
         funcs = sorted(struct.unpack_from('<II', pe.img, pr + 12 * k) for k in range(psz // 12)) if pr else []
+        uwof = {t[0]: t[2] for t in (struct.unpack_from('<III', pe.img, pr + 12 * k) for k in range(psz // 12))} if pr else {}
         ents = sorted(self.entries)
         def func_of(r):
             lo, hi = 0, len(funcs)
@@ -1848,6 +1935,17 @@ class Disc64:
                     g = func_of(order[at[f0[0]] - 1])
                     if not g or g[0] >= f0[0]: break
                     f0 = (g[0], f0[1])
+                # a piece split off by the compiler names its parent in its unwind data (chained unwind info): the
+                # piece after an epilogue ends in ret, so the walk above stops there (Qt5Gui's QTransform::mapRect: a
+                # switch in the third piece, its lea rdx, [ImageBase] in the first, and a case jumped to unlifted code)
+                for _ in range(8):
+                    u = uwof.get(f0[0]) if f0 else None
+                    if not u or u + 4 > len(pe.img) or not (pe.img[u] >> 3) & 4: break
+                    q = u + 4 + 2 * ((pe.img[u + 2] + 1) & ~1)
+                    if q + 12 > len(pe.img): break
+                    pb = struct.unpack_from('<I', pe.img, q)[0]
+                    if not pb < f0[0]: break
+                    f0 = (pb, f0[1])
                 for j in range(k - 1, -1, -1):
                     q = ins[order[j]]
                     if f0 and order[j] < f0[0]: break

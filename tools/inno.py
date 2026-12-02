@@ -19,15 +19,17 @@ def block(b, o, big=False):
         if zlib.crc32(p) != struct.unpack_from('<I', b, o)[0]: die('header piece checksum')
         d += p; o += 4 + k
     return (raw_lzma(bytes(d), False) if c else bytes(d)), e
-def unx86(d, new):
-    """undo the call-address rewriting installers apply to programs so that they pack better"""
+def unx86(d, new, flip=None):
+    """undo the call-address rewriting installers apply to programs so that they pack better. Three forms: the
+    oldest (no 64 KB blocks), blocks without the high-byte flip (5.2.x, TrackMania Nations Forever), blocks with it"""
+    if flip is None: flip = new
     d = bytearray(d); i = 0; n = len(d)
     while i + 5 <= n:
         if d[i] not in (0xe8, 0xe9): i += 1; continue
         if new and (i & 0xffff) > 0xfffb: i += 1; continue
         if d[i + 4] in (0, 0xff):
             a = (i + 5) & 0xffffff; v = d[i + 1] | d[i + 2] << 8 | d[i + 3] << 16; r = (v - a) & 0xffffff; d[i + 1:i + 4] = bytes((r & 255, r >> 8 & 255, r >> 16))
-            if new and r & 0x800000: d[i + 4] ^= 0xff
+            if flip and r & 0x800000: d[i + 4] ^= 0xff
         i += 5
     return bytes(d)
 def main(src, out):
@@ -41,14 +43,14 @@ def main(src, out):
     v = re.match(r'Inno Setup Setup Data \((\d+)\.(\d+)\.(\d+)', vs)
     if not v: die('header not found: ' + vs[:40])
     ver = tuple(map(int, v.groups())); uni = '(u)' in vs or ver >= (6, 3, 0)
-    if not (5, 2, 5) <= ver < (6, 8, 0): die('version %d.%d.%d is not handled' % ver)
+    if not (5, 2, 0) <= ver < (6, 8, 0): die('version %d.%d.%d is not handled' % ver)
     o = ho + 64; big = ver >= (6, 7, 0)
     if ver >= (6, 5, 0):   # 6.5 and later: an encryption record first (checksum, use, salt, rounds, nonce, password test)
         if zlib.crc32(b[o + 4:o + 53]) != struct.unpack_from('<I', b, o)[0]: die('encryption record checksum')
         if b[o + 4]: die('this installer is encrypted with a password')
         o += 53
     h1, o = block(b, o, big); h2, _ = block(b, o, big); enc = 'utf-16le' if uni else 'cp1252'; w = 2 if uni else 1
-    sha = 32 if ver >= (6, 4, 0) else 20; flagn = 2 if ver >= (5, 2, 5) else 1
+    sha = 32 if ver >= (6, 4, 0) else 20 if ver >= (5, 3, 9) else 16; flagn = 2 if ver >= (5, 2, 5) else 1   # file checksums: MD5 before 5.3.9
     best = None   # the number of flag bytes depends on the version: the size that divides the table and gives sane entries
     for tail in (flagn, flagn + 1, 1):
         so = 8 if ver >= (6, 5, 0) else 4; fo = 32 + so   # 6.5 and later: the chunk start is a 64-bit offset
@@ -67,7 +69,7 @@ def main(src, out):
         try:
             dst, e = st(q - 4)
             if not re.match(r'^\{(app|tmp|commonappdata|userappdata|userdocs|commondocs|localappdata|code:[^}]*|cf|pf|sys|win|group|autopf)[^}]*\}\\.', dst) or any(ord(c) < 32 for c in dst): continue
-            for _ in range(13 if ver >= (6, 5, 0) else 8): _s, e = st(e)
+            for _ in range(13 if ver >= (6, 5, 0) else 8 if ver >= (5, 2, 5) else 7): _s, e = st(e)   # before 5.2.5 no strong assembly name
             if ver >= (6, 5, 0): e += 4 + struct.unpack_from('<I', h1, e)[0] + 33   # 6.5 verification: allowed keys (ANSI), SHA-256, kind
             loc = struct.unpack_from('<I', h1, e + 20)[0]
         except (ValueError, struct.error, UnicodeDecodeError): continue
@@ -96,16 +98,16 @@ def main(src, out):
                 except Exception: continue
                 if r and len(r) >= fo + fz:
                     x = r[fo:fo + fz]
-                    if ok(x, dig) or ok(unx86(x, True), dig) or ok(unx86(x, False), dig): break
+                    if ok(x, dig) or ok(unx86(x, True), dig) or ok(unx86(x, True, False), dig) or ok(unx86(x, False), dig): break
                 r = None
-            if r is None: die('file data is encrypted or packed in an unknown way')
+            if r is None: die(f'file data is encrypted or packed in an unknown way ({dst}: slice {fs}-{ls}, chunk at {co}, {cz} packed, {fz} at {fo})')
             ck.clear(); ck[(fs, co)] = r
         x = ck[(fs, co)][fo:fo + fz]
-        if not ok(x, dig): x = next((y for y in (unx86(x, True), unx86(x, False)) if ok(y, dig)), None)
+        if not ok(x, dig): x = next((y for y in (unx86(x, True), unx86(x, True, False), unx86(x, False)) if ok(y, dig)), None)
         if x is None: bad += 1; print('checksum differs:', dst); continue
         rel = re.sub(r'^\{([a-z]+)[^}]*\}', lambda k: '' if k[1] in ('app', 'code') else '_' + k[1], dst).replace('\\', '/').lstrip('/'); t = os.path.realpath(os.path.join(root, rel))
         if not t.startswith(root + os.sep): die('a file name leaves the folder: ' + dst)
         os.makedirs(os.path.dirname(t), exist_ok=True); open(t, 'wb').write(x); done += 1
     print(f'{done} files, {bad} bad'); return 1 if bad or not done else 0
-def ok(x, dig): return (hashlib.sha256 if len(dig) == 32 else hashlib.sha1)(x).digest() == dig
+def ok(x, dig): return {32: hashlib.sha256, 20: hashlib.sha1, 16: hashlib.md5}[len(dig)](x).digest() == dig
 if __name__ == '__main__': sys.exit(main(sys.argv[1], sys.argv[2]))

@@ -69,4 +69,4 @@ _w64_missing_tab:
     .p2align 4
     .set idx, idx+1
 .endr
-1:  pushq %rbp; movq %rsp,%rbp; pushq %rsi; andq $-16,%rsp; call _w64_missing; movq -8(%rbp),%rsi; leave; popq %rdi; xorl %eax,%eax; ret
+1:  pushq %rbp; movq %rsp,%rbp; pushq %rsi; andq $-16,%rsp; call _w64_missing; movq -8(%rbp),%rsi; leave; popq %rdi; ret   # rax: the answer w64_missing chose

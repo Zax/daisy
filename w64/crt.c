@@ -85,9 +85,16 @@ static int env_mac(const char *kv) {
 }
 static void penv_build(void) {   /* called with g_penvm held; an old array is kept, a program may still hold it */
     extern char **environ; int n = 0, k = 0; while (environ[n]) n++; int w = 0; while (g_wenv[w]) w++;
-    char **o = calloc(n + w + 1, sizeof *o);
+    char **o = calloc(n + w + 3, sizeof *o);
     for (int i = 0; i < w; i++) o[k++] = (char *)g_wenv[i];
-    for (int i = 0; i < n; i++) if (!env_mac(environ[i])) o[k++] = strdup(environ[i]);
+    int qt = 0, qv4 = 0;
+    for (int i = 0; i < n; i++) if (!env_mac(environ[i])) { if (!strncmp(environ[i], "QT_QPA_PLATFORM=", 16)) qt = 1; if (!strncmp(environ[i], "QV4_FORCE_INTERPRETER=", 22)) qv4 = 1; o[k++] = strdup(environ[i]); }
+    /* Qt 6.8 and later read fonts through DirectWrite, which DAISY does not have: with no font database Qt's text
+       layout dereferences nothing (Audacity, OBS: "DWriteCreateFactory failed"). Qt's own option takes the GDI one,
+       which reads the fonts through EnumFontFamiliesEx. Older Qt (GDI already) ignores the option. */
+    if (!qt) o[k++] = "QT_QPA_PLATFORM=windows:fontengine=gdi";
+    /* Qt QML's JIT writes machine code while it runs, which DAISY cannot rewrite (and arm64 cannot run): its interpreter */
+    if (!qv4) o[k++] = "QV4_FORCE_INTERPRETER=1";
     g_penv = o; g_pgen++;
 }
 char **w64_penv(void) { pthread_mutex_lock(&g_penvm); if (!g_penv) penv_build(); char **r = g_penv; pthread_mutex_unlock(&g_penvm); return r; }
@@ -175,7 +182,10 @@ C(atexit, int, WINAPI64 void (*f)(void)) { if (g_nax == 64) return -1; g_ax[g_na
 C(_cexit, void, void) { run_ax(); fflush(0); }
 C(exit, void, int c) { run_ax(); exit(c); }
 C(_exit, void, int c) { fflush(0); _exit(c); }
-C(terminate, void, void) { fprintf(stderr, "w64: terminate()\n"); abort(); }
+void w64_last_cxx(char *o, int n);
+/* names its caller and the C++ exception in flight, if any (a throw through a noexcept function lands here) */
+C(terminate, void, void) { char x[300]; w64_last_cxx(x, sizeof x); const w64_mod *w64_mod_at(uint64_t), *m = w64_mod_at((uint64_t)__builtin_return_address(0));
+    fprintf(stderr, "w64: terminate() called from %s+%#llx%s%s\n", m ? m->name : "?", m ? (uint64_t)__builtin_return_address(0) - m->base : (uint64_t)__builtin_return_address(0), x[0] ? "; last " : "", x); fflush(0); abort(); }
 C(getenv, char *, const char *n) { return (char *)w64_pgetenv(n); }
 C(system, int, const char *s) { return s ? -1 : 0; }
 C(signal, void *, int s, void *h) { return 0; }
@@ -184,7 +194,12 @@ C(qsort, void, void *b, uint64_t n, uint64_t w, WINAPI64 int (*f)(const void *, 
     qsort_b(b, n, w, ^int(const void *x, const void *y) { return f(x, y); }); }
 static struct { const char *p[10]; char c[8]; const uint16_t *w[8]; } g_lc;
 W64(msvcrt, localeconv, void *, void) { static const uint16_t dot[] = {'.', 0}, no[] = {0}; if (!g_lc.p[0]) { for (int i = 1; i < 10; i++) g_lc.p[i] = ""; memset(g_lc.c, 127, 8); for (int i = 0; i < 8; i++) g_lc.w[i] = i ? no : dot; g_lc.p[0] = "."; } return &g_lc; }
-C(setlocale, char *, int c, const char *l) { static char r[] = "C"; return !l || !*l || !strcmp(l, "C") ? r : 0; }
+/* Every locale name is taken (and answered back), though the program keeps C behaviour: refusing one made the MSVC C++
+   library throw "bad locale name" from std::locale, and inside a noexcept function that is terminate() */
+static char g_lname[6][96] = {"C", "C", "C", "C", "C", "C"}; static pthread_mutex_t g_lnm = PTHREAD_MUTEX_INITIALIZER;
+C(setlocale, char *, int c, const char *l) { if (c < 0 || c > 5) return 0; static __thread char out[96];
+    pthread_mutex_lock(&g_lnm); if (l) { const char *n = *l ? l : "C"; if (c == 0) for (int i = 0; i < 6; i++) snprintf(g_lname[i], 96, "%s", n); else snprintf(g_lname[c], 96, "%s", n); }
+    snprintf(out, sizeof out, "%s", g_lname[c]); pthread_mutex_unlock(&g_lnm); return out; }
 C(___lc_codepage_func, uint32_t, void) { return 65001; }
 C(___mb_cur_max_func, int, void) { return 1; }
 C(clock, int32_t, void) { return (int32_t)(clock() / 1000); }
@@ -225,6 +240,8 @@ C(_beginthreadex, uint64_t, void *sa, uint32_t stk, WINAPI64 uint32_t (*f)(void 
 #include <wchar.h>
 C(sprintf_s, int, char *o, uint64_t n, const char *s, ...) { mva a; __builtin_ms_va_start(a, s); int r = vfmt(o, n, s, a); __builtin_ms_va_end(a); return (uint64_t)r < n ? r : -1; }
 C(vsprintf_s, int, char *o, uint64_t n, const char *s, mva a) { int r = vfmt(o, n, s, a); return (uint64_t)r < n ? r : -1; }
+/* count _TRUNCATE (-1) cuts to the buffer and returns -1; the result is always terminated */
+C(_vsnprintf_s, int, char *o, uint64_t n, uint64_t c, const char *f, mva a) { if (!o || !n) return -1; uint64_t lim = c == ~0ull || c + 1 > n ? n : c + 1; int r = vfmt(o, lim, f, a); if (r < 0 || (uint64_t)r >= lim) { o[lim - 1] = 0; return -1; } return r; }
 C(_vsnprintf, int, char *o, uint64_t n, const char *s, mva a) { char *t; mva b; __builtin_ms_va_copy(b, a); int r = vfmt(0, 0, s, b); t = malloc(r + 1); vfmt(t, r + 1, s, a); if (o) memcpy(o, t, (uint64_t)r + 1 <= n ? (uint64_t)r + 1 : n); free(t); return (uint64_t)r <= n ? r : -1; }
 static int vwfmt(uint16_t *o, uint64_t n, const uint16_t *f, mva a) {   /* in a wide format a bare %s is wide */
     size_t L = 0; while (f[L]) L++; char *g = malloc(2 * L + 1); size_t k = 0;
@@ -241,7 +258,7 @@ UP(wsprintfA, char *o, const char *f, ...) { mva a; __builtin_ms_va_start(a, f);
 UP(wsprintfW, uint16_t *o, const uint16_t *f, ...) { mva a; __builtin_ms_va_start(a, f); int r = vwfmt(o, 1024, f, a); __builtin_ms_va_end(a); return r; }
 C(_vsnwprintf, int, uint16_t *o, uint64_t n, const uint16_t *f, mva a) { return vwfmt(o, n, f, a); }
 C(_snwprintf_s, int, uint16_t *o, uint64_t n, uint64_t c, const uint16_t *f, ...) { mva a; __builtin_ms_va_start(a, f); int r = vwfmt(o, n, f, a); __builtin_ms_va_end(a); return r; }
-static int vscan(const char *s, const char *f, mva a) { void *p[10]; for (int i = 0; i < 10; i++) p[i] = __builtin_va_arg(a, void *);
+static int vscanx(FILE *fp, const char *s, const char *f, mva a) { void *p[10]; for (int i = 0; i < 10; i++) p[i] = __builtin_va_arg(a, void *);
     char g[512]; int k = 0, ns = 0;   /* Windows l on an integer is 32-bit: drop it, whatever flags or width precede it */
     for (int i = 0; f[i] && k < 500; i++) {
         g[k++] = f[i]; if (f[i] != '%') continue;
@@ -252,7 +269,9 @@ static int vscan(const char *s, const char *f, mva a) { void *p[10]; for (int i 
         ns += f[i] != '%' && !star; if (k < 500) g[k++] = f[i];
     }
     g[k] = 0; if (ns > 10) { fprintf(stderr, "w64: sscanf with more than 10 values not handled\n"); abort(); }
+    if (fp) return fscanf(fp, g, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]);   /* fscanf: the same format rules */
     return sscanf(s, g, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]); }
+static int vscan(const char *s, const char *f, mva a) { return vscanx(0, s, f, a); }
 C(sscanf, int, const char *s, const char *f, ...) { mva a; __builtin_ms_va_start(a, f); int r = vscan(s, f, a); __builtin_ms_va_end(a); return r; }
 C(strcat_s, int, char *d, uint64_t n, const char *s) { if (strlen(d) + strlen(s) >= n) { *d = 0; return 34; } strcat(d, s); return 0; }
 C(strncpy_s, int, char *d, uint64_t n, const char *s, uint64_t c) { uint64_t l = strnlen(s, c == ~0ull ? n - 1 : c); if (l >= n) { *d = 0; return 34; } memcpy(d, s, l); d[l] = 0; return 0; }
@@ -453,6 +472,14 @@ C(_wsopen_s, int, int *d, const uint16_t *p, int fl, int s, int m) { *d = open(w
 C(_sopen_s, int, int *d, const char *p, int fl, int s, int m) { *d = open(path(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
 C(_sopen, int, const char *p, int fl, int s, int m) { return open(path(p), oflags(fl), 0644); }
 C(_wsopen, int, const uint16_t *p, int fl, int s, int m) { return open(wpath(p), oflags(fl), 0644); }
+/* the UCRT's _wsopen_s/_sopen_s call these: wxWidgets' wxFile opens through them (missing, every wxFile read failed and
+   Audacity read its Nyquist plug-ins as ill-formed) */
+C(_wsopen_dispatch, int, const uint16_t *p, int fl, int s, int m, int *d, int sec) { *d = open(wpath(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
+C(_sopen_dispatch, int, const char *p, int fl, int s, int m, int *d, int sec) { *d = open(path(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
+C(_eof, int, int d) { off_t c = lseek(d, 0, SEEK_CUR), e = c < 0 ? -1 : lseek(d, 0, SEEK_END); if (c < 0 || e < 0) return -1; lseek(d, c, SEEK_SET); return c >= e; }
+/* the positional (_p) printf forms: same output for the ordinary formats programs pass them */
+C(__stdio_common_vsprintf_p, int, uint64_t opt, char *o, uint64_t cap, const char *f, void *l, mva a) { return w_msvcrt___stdio_common_vsprintf(opt, o, cap, f, l, a); }
+C(__stdio_common_vswprintf_p, int, uint64_t opt, uint16_t *o, uint64_t n, const uint16_t *f, void *l, mva a) { return w_msvcrt___stdio_common_vswprintf(opt, o, n, f, l, a); }
 C(_chsize, int, int d, int32_t n) { return ftruncate(d, n); }
 C(_chsize_s, int, int d, int64_t n) { return ftruncate(d, n) ? errno : 0; }
 C(_set_fmode, int, int m) { return 0; }
@@ -610,3 +637,129 @@ C(_get_initial_wide_environment, uint16_t **, void) { return *w_msvcrt___p__wenv
 static int g_nerr64 = 43; static const char *g_errs64[44];
 C(__sys_nerr, int *, void) { return &g_nerr64; }
 C(__sys_errlist, const char **, void) { if (!g_errs64[1]) for (int i = 0; i < 44; i++) g_errs64[i] = strdup(strerror(i)); return g_errs64; }
+
+/* the locale (_l) forms take a locale the program made with _create_locale; there is one locale here, so each is the
+   plain form. libc++ (Luanti) calls these for every ctype and collate facet. Wide classes use the full Unicode tables:
+   a UTF-16 unit outside the surrogate range is the code point itself. */
+static int iswalpha_(uint16_t c) { return iswalpha(c); } static int iswcntrl_(uint16_t c) { return iswcntrl(c); } static int iswdigit_(uint16_t c) { return c >= '0' && c <= '9'; }
+static int iswlower_(uint16_t c) { return iswlower(c); } static int iswupper_(uint16_t c) { return iswupper(c); } static int iswprint_(uint16_t c) { return iswprint(c); }
+static int iswpunct_(uint16_t c) { return iswpunct(c); } static int iswspace_(uint16_t c) { return iswspace(c); } static int iswxdigit_(uint16_t c) { return iswxdigit(c); } static int iswgraph_(uint16_t c) { return iswgraph(c); }
+C(iswcntrl, int, uint16_t c) { return iswcntrl(c); }
+C(iswlower, int, uint16_t c) { return iswlower(c); }
+C(iswupper, int, uint16_t c) { return iswupper(c); }
+C(iswprint, int, uint16_t c) { return iswprint(c); }
+C(iswpunct, int, uint16_t c) { return iswpunct(c); }
+C(iswgraph, int, uint16_t c) { return iswgraph(c); }
+C(_iswalpha_l, int, uint16_t c, void *l) { return iswalpha_(c); }
+C(_iswcntrl_l, int, uint16_t c, void *l) { return iswcntrl_(c); }
+C(_iswdigit_l, int, uint16_t c, void *l) { return iswdigit_(c); }
+C(_iswlower_l, int, uint16_t c, void *l) { return iswlower_(c); }
+C(_iswupper_l, int, uint16_t c, void *l) { return iswupper_(c); }
+C(_iswprint_l, int, uint16_t c, void *l) { return iswprint_(c); }
+C(_iswpunct_l, int, uint16_t c, void *l) { return iswpunct_(c); }
+C(_iswspace_l, int, uint16_t c, void *l) { return iswspace_(c); }
+C(_iswxdigit_l, int, uint16_t c, void *l) { return iswxdigit_(c); }
+C(_iswgraph_l, int, uint16_t c, void *l) { return iswgraph_(c); }
+C(_iswctype_l, int, uint16_t c, int t, void *l) { return w_msvcrt_iswctype(c, t); }
+C(_tolower_l, int, int c, void *l) { return c >= 0 && c < 128 ? tolower(c) : c; }
+C(_toupper_l, int, int c, void *l) { return c >= 0 && c < 128 ? toupper(c) : c; }
+C(_towlower_l, uint16_t, uint16_t c, void *l) { return c >= 0xd800 && c < 0xe000 ? c : (uint16_t)towlower(c); }
+C(_towupper_l, uint16_t, uint16_t c, void *l) { return c >= 0xd800 && c < 0xe000 ? c : (uint16_t)towupper(c); }
+C(_strcoll_l, int, const char *a, const char *b, void *l) { return strcmp(a, b); }
+C(_stricoll, int, const char *a, const char *b) { return strcasecmp(a, b); }
+C(_strxfrm_l, uint64_t, char *d, const char *s, uint64_t n, void *l) { uint64_t k = strlen(s); if (d && n) { uint64_t c = k < n ? k + 1 : n; memcpy(d, s, c); } return k; }
+C(_wcscoll_l, int, const uint16_t *a, const uint16_t *b, void *l) { return w_msvcrt_wcscoll(a, b); }
+C(_wcsxfrm_l, uint64_t, uint16_t *d, const uint16_t *s, uint64_t n, void *l) { return w_msvcrt_wcsxfrm(d, s, n); }
+C(_strftime_l, uint64_t, char *o, uint64_t n, const char *f, const struct tm *t, void *l) { return w_msvcrt_strftime(o, n, f, t); }
+C(_strtod_l, double, const char *s, char **e, void *l) { return strtod_l(s, e, LC_C_LOCALE); }   /* "C" decimals, as the program's own locale is "C" here */
+C(_strtof_l, float, const char *s, char **e, void *l) { return strtof_l(s, e, LC_C_LOCALE); }
+/* one byte per character, as wcrtomb above */
+C(wcrtomb_s, int, uint64_t *r, char *o, uint64_t n, uint16_t c, void *st_) { if (o && n < 1) { if (r) *r = (uint64_t)-1; return 34; } if (o) *o = c < 256 ? (char)c : '?'; if (r) *r = 1; return 0; }
+C(wcsncat_s, int, uint16_t *d, uint64_t n, const uint16_t *s, uint64_t c) {
+    if (!d || !n) return 22; uint64_t k = 0; while (k < n && d[k]) k++; if (k == n) { *d = 0; return 22; }
+    uint64_t i = 0; for (; s[i] && (c == (uint64_t)-1 || i < c); i++) { if (k + i + 1 >= n) { if (c == (uint64_t)-1) { d[n - 1] = 0; return 80; } *d = 0; return 34; } d[k + i] = s[i]; }   /* _TRUNCATE (-1): cut to fit, STRUNCATE */
+    d[k + i] = 0; return 0; }
+C(wcsncat, uint16_t *, uint16_t *d, const uint16_t *s, uint64_t c) { uint64_t k = 0; while (d[k]) k++; uint64_t i = 0; for (; i < c && s[i]; i++) d[k + i] = s[i]; d[k + i] = 0; return d; }
+C(strncat_s, int, char *d, uint64_t n, const char *s, uint64_t c) {
+    if (!d || !n) return 22; uint64_t k = strnlen(d, n); if (k == n) { *d = 0; return 22; }
+    uint64_t i = 0; for (; s[i] && (c == (uint64_t)-1 || i < c); i++) { if (k + i + 1 >= n) { if (c == (uint64_t)-1) { d[n - 1] = 0; return 80; } *d = 0; return 34; } d[k + i] = s[i]; }
+    d[k + i] = 0; return 0; }
+C(labs, int32_t, int32_t v) { return v < 0 ? -v : v; }   /* long is 32-bit on Windows */
+C(llabs, int64_t, int64_t v) { return v < 0 ? -v : v; }
+C(nextafterf, float, float a, float b) { return nextafterf(a, b); }
+C(_swab, void, const char *s, char *d, int n) { for (int i = 0; i + 1 < n; i += 2) { char t = s[i]; d[i] = s[i + 1]; d[i + 1] = t; } }
+C(_atoi64, int64_t, const char *s) { return strtoll(s, 0, 10); }
+C(__stdio_common_vfscanf, int, uint64_t opt, void *f, const char *fm, void *l, mva a) { return vscanx(F(f), 0, fm, a); }
+C(fscanf, int, void *f, const char *fm, ...) { mva a; __builtin_ms_va_start(a, fm); int r = vscanx(F(f), 0, fm, a); __builtin_ms_va_end(a); return r; }
+C(tmpfile, void *, void) { return Fo(tmpfile()); }
+C(tmpfile_s, int, void **o) { FILE *f = tmpfile(); if (o) *o = f ? Fo(f) : 0; return f ? 0 : errno; }
+/* no other programs run here: a pipe to a command fails as if the command could not start */
+C(_popen, void *, const char *c, const char *m) { errno = ENOENT; return 0; }
+C(_wpopen, void *, const uint16_t *c, const uint16_t *m) { errno = ENOENT; return 0; }
+C(_pclose, int, void *f) { return -1; }
+/* "nameXXXXXX": the X's become a unique suffix */
+C(_mktemp_s, int, char *t, uint64_t n) { if (!t || strnlen(t, n) < 6 || strnlen(t, n) >= n) return 22; uint64_t k = strlen(t); if (strcmp(t + k - 6, "XXXXXX")) return 22;
+    static int seq; for (int tries = 0; tries < 26; tries++) { snprintf(t + k - 6, 7, "%c%05d", 'a' + tries, (getpid() + seq++) % 100000); struct stat st; if (stat(path(t), &st)) return 0; } return 17; }
+C(_mktemp, char *, char *t) { return w_msvcrt__mktemp_s(t, t ? strlen(t) + 1 : 0) ? 0 : t; }
+/* drive, folder, name and extension of a Windows path; each part is optional */
+static int splitp(const char *p, char *dr, uint64_t ndr, char *di, uint64_t ndi, char *fn, uint64_t nfn, char *ex, uint64_t nex) {
+    if (!p) return 22; const char *q = p; char t[2048];
+    #define PUT(o, n, a, b) do { if (o) { uint64_t L = (uint64_t)((b) - (a)); if (L >= (n)) { *(o) = 0; return 34; } memcpy(o, a, L); (o)[L] = 0; } } while (0)
+    if (q[0] && q[1] == ':') { PUT(dr, ndr, q, q + 2); q += 2; } else PUT(dr, ndr, q, q);
+    const char *sl = 0; for (const char *c = q; *c; c++) if (*c == '\\' || *c == '/') sl = c;
+    const char *nm = sl ? sl + 1 : q; PUT(di, ndi, q, nm);
+    const char *dot = strrchr(nm, '.'); if (!dot) dot = nm + strlen(nm);
+    PUT(fn, nfn, nm, dot); PUT(ex, nex, dot, dot + strlen(dot)); (void)t;
+    #undef PUT
+    return 0; }
+C(_splitpath_s, int, const char *p, char *dr, uint64_t ndr, char *di, uint64_t ndi, char *fn, uint64_t nfn, char *ex, uint64_t nex) { return splitp(p, dr, ndr, di, ndi, fn, nfn, ex, nex); }
+C(_splitpath, void, const char *p, char *dr, char *di, char *fn, char *ex) { splitp(p, dr, 3, di, 256, fn, 256, ex, 256); }
+/* a thrown C++ object's destructor, from the throw's own description (x64: ThrowInfo offsets are from the image base) */
+C(__DestructExceptionObject, void, const uint64_t *rec) {
+    if (!rec || (uint32_t)rec[0] != 0xe06d7363) return; const uint64_t *info = rec + 4;   /* code, flags | next, address | count, info[] */
+    if (((uint32_t *)rec)[6] < 4 || !info[1] || !info[2]) return;
+    uint32_t un = ((const uint32_t *)info[2])[1]; if (!un) return;
+    ((WINAPI64 void (*)(void *))A64_FN((void *)(info[3] + un)))((void *)info[1]); }
+
+/* ---------------- more of the C library that Qt 6 programs (Audacity, Flameshot) and OBS import */
+/* the Visual C++ library's report of a bad argument: Windows ends the process here, so does this */
+C(_invoke_watson, void, const uint16_t *e, const uint16_t *f, const uint16_t *file, uint32_t line, uintptr_t r) { const w64_mod *w64_mod_at(uint64_t), *m = w64_mod_at((uint64_t)__builtin_return_address(0));
+    fprintf(stderr, "w64: invalid argument to a C library function (_invoke_watson) from %s+%#llx\n", m ? m->name : "?", m ? (unsigned long long)((uint64_t)__builtin_return_address(0) - m->base) : 0ull); fflush(0); abort(); }
+/* rounding stays to-nearest (see _controlfp): a request for another mode fails, as the C standard allows */
+C(fegetround, int, void) { return 0; }
+C(fesetround, int, int r) { return r == 0 ? 0 : 1; }
+C(_controlfp_s, int, uint32_t *cur, uint32_t v, uint32_t m) { if (cur) *cur = 0x9001f; return (m & 0x300) && (v & 0x300) ? 22 : 0; }
+C(_statusfp, uint32_t, void) { uint32_t m; STMXCSR(m); uint32_t o = m & 63; return (o & 1 ? 0x10 : 0) | (o & 4 ? 8 : 0) | (o & 8 ? 4 : 0) | (o & 16 ? 2 : 0) | (o & 32 ? 1 : 0); }
+C(_resetstkoflw, int, void) { return 1; }
+C(atoll, int64_t, const char *s) { return atoll(s); }
+C(strtold, double, const char *s, char **e) { return strtod(s, e); }   /* long double is double on Windows */
+C(log2l, double, double x) { return log2(x); } C(log1pl, double, double x) { return log1p(x); } C(expm1l, double, double x) { return expm1(x); } C(lgammal, double, double x) { return lgamma(x); }
+C(rintf, float, float x) { return rintf(x); } C(nearbyintf, float, float x) { return nearbyintf(x); } C(llrintf, int64_t, float x) { return llrintf(x); }
+C(ilogbf, int, float x) { return ilogbf(x); } C(coshf, float, float x) { return coshf(x); }
+static char *wn_(const uint16_t *s, char *b, int n) { int i = 0; for (; s && s[i] && i < n - 1; i++) b[i] = s[i] < 128 ? (char)s[i] : '?'; b[i] = 0; return b; }
+static uint16_t *wend_(const uint16_t *s, const char *b, const char *x) { return (uint16_t *)s + (x - b); }
+C(_wcstoi64, int64_t, const uint16_t *s, uint16_t **e, int r) { char b[128], *x; int64_t v = strtoll(wn_(s, b, 128), &x, r); if (e) *e = wend_(s, b, x); return v; }
+C(_wcstol_l, int32_t, const uint16_t *s, uint16_t **e, int r, void *l) { char b[128], *x; long v = strtol(wn_(s, b, 128), &x, r); if (v > INT32_MAX) v = INT32_MAX; if (v < INT32_MIN) v = INT32_MIN; if (e) *e = wend_(s, b, x); return (int32_t)v; }
+C(_wcstoul_l, uint32_t, const uint16_t *s, uint16_t **e, int r, void *l) { char b[128], *x; unsigned long v = strtoul(wn_(s, b, 128), &x, r); if (v > UINT32_MAX) v = UINT32_MAX; if (e) *e = wend_(s, b, x); return (uint32_t)v; }
+C(_wcstod_l, double, const uint16_t *s, uint16_t **e, void *l) { char b[256], *x; double v = strtod_l(wn_(s, b, 256), &x, LC_C_LOCALE); if (e) *e = wend_(s, b, x); return v; }
+C(_wtol, int32_t, const uint16_t *s) { char b[128]; return (int32_t)strtol(wn_(s, b, 128), 0, 10); }
+C(_itoa_s, int, int32_t v, char *o, size_t n, int r) { char t[40]; if (!o || n < 1 || r < 2 || r > 36) return 22; uint64_t u = r == 10 && v < 0 ? -(int64_t)v : (uint32_t)v; int k = 0; do { int d = (int)(u % r); t[k++] = d < 10 ? '0' + d : 'a' + d - 10; u /= r; } while (u); if (r == 10 && v < 0) t[k++] = '-'; if ((size_t)k + 1 > n) { o[0] = 0; return 34; } for (int i = 0; i < k; i++) o[i] = t[k - 1 - i]; o[k] = 0; return 0; }
+C(_get_tzname, int, size_t *n, char *o, size_t cap, int i) { tzset(); const char *z = tzname[i ? 1 : 0]; size_t l = strlen(z) + 1; if (n) *n = l; if (o && cap) { if (l > cap) return 34; memcpy(o, z, l); } return 0; }
+C(_timespec64_get, int, int64_t *ts, int base) { struct timespec t; if (base != 1 || clock_gettime(CLOCK_REALTIME, &t)) return 0; ts[0] = t.tv_sec; ts[1] = t.tv_nsec; return 1; }   /* struct _timespec64 { time64 seconds; long nanoseconds } */
+C(_wperror, void, const uint16_t *s) { char b[512]; perror(s ? wn_(s, b, 512) : 0); }
+C(_putws, int, const uint16_t *s) { char b[4096]; fputs(wn_(s, b, 4096), stdout); fputc('\n', stdout); return 0; }
+C(_tempnam, char *, const char *d, const char *p) { char *r; asprintf(&r, "%s/%sXXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", p ? p : ""); int fd = mkstemp(r); if (fd < 0) { free(r); return 0; } close(fd); unlink(r); return r; }
+/* multibyte strings are UTF-8 here: a byte-wise search is right for every ASCII character */
+C(_mbschr, unsigned char *, const unsigned char *s, unsigned int c) { return (unsigned char *)strchr((const char *)s, (int)c); }
+C(_mbsnbcmp, int, const unsigned char *a, const unsigned char *b, size_t n) { return strncmp((const char *)a, (const char *)b, n); }
+C(_mbsnbcpy, unsigned char *, unsigned char *d, const unsigned char *s, size_t n) { return (unsigned char *)strncpy((char *)d, (const char *)s, n); }
+/* the old msvcrt error-text table, a variable (VLC's libvlccore reads it by index up to _sys_nerr); filled before the
+   program runs. Windows and macOS agree on the numbers 1-34, the ones it is read for. */
+static const char *g_errlist[44];
+__attribute__((constructor)) static void errlist_init(void) { for (int i = 0; i < 44; i++) g_errlist[i] = i ? strdup(strerror(i)) : "No error"; }
+W64ADDR(msvcrt, _sys_errlist, g_errlist)
+/* the slow halves of the old getc/putc macros (libvlc): the program's inline code has already counted the buffer
+   down, so the stream's count is put back before the real read or write (a macOS FILE starts with the same pointer
+   and read count that msvcrt's _ptr and _cnt sit on) */
+C(_filbuf, int, void *p) { FILE *f = F(p); if (f == p && f->_r < 0) f->_r = 0; return fgetc(f); }
+C(_flsbuf, int, int c, void *p) { FILE *f = F(p); if (f == p && f->_r < 0) f->_r = 0; return fputc(c, f); }

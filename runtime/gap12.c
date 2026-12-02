@@ -120,6 +120,11 @@ NATIVE(winmm, waveInGetDevCapsA, 3) { return 2; }
 NATIVE(winmm, waveInGetDevCapsW, 3) { return 2; }
 NATIVE(winmm, mixerGetNumDevs, 0) { return 0; }
 NATIVE(winmm, joyGetNumDevs, 0) { return 0; }
+/* no joystick is plugged in (JOYERR_UNPLUGGED): SDL 1.2 asks each slot at start and skips the empty ones */
+NATIVE(winmm, joyGetDevCapsA, 3) { return 167; }
+NATIVE(winmm, joyGetDevCapsW, 3) { return 167; }
+NATIVE(winmm, joyGetPos, 2) { return 167; }
+NATIVE(winmm, joyGetPosEx, 2) { return 167; }
 
 /* ---- input method: no IME on the Windows side ---- */
 NATIVE(imm32, ImmGetIMEFileNameA, 3) { return 0; }

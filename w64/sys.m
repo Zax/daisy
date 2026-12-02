@@ -52,7 +52,6 @@ W64(ole32, CoUninitialize, void, void) {}
 W64(ole32, CoTaskMemFree, void, void *p) { free(p); }
 W64(ole32, PropVariantClear, uint32_t, void *p) { return 0; }
 W64(ole32, CLSIDFromString, uint32_t, void *s, uint8_t *g) { memset(g, 0, 16); return 0x800401f3u; }
-W64(version, GetFileVersionInfoSizeA, uint32_t, void *n, void *h) { return 0; }
 W64(setupapi, SetupDiGetClassDevsA, void *, void *g, void *e, void *w, uint32_t f) { return (void *)-1; }
 W64(setupapi, SetupDiDestroyDeviceInfoList, int, void *h) { return 1; }
 W64(setupapi, SetupDiEnumDeviceInterfaces, int, void *a, void *b, void *c, uint32_t i, void *d) { *(uint32_t *)(w64_teb() + 0x68) = 259; return 0; }
@@ -77,7 +76,6 @@ W64(shlwapi, PathIsUNCW, int, const uint16_t *p) { return p[0] == '\\' && p[1] =
 W64(shell32, SHGetKnownFolderPath, uint32_t, void *g, uint32_t f, void *t, uint16_t **o) { appdata(); *o = malloc(64); n2w("C:\\daisy\\AppData", *o, 32); return 0; }
 W64(shell32, ExtractIconW, void *, void *h, void *f, uint32_t i) { return 0; }
 W64(shell32, ShellExecuteW, int64_t, void *w, void *o, void *f, void *p, void *d, int s) { return 2; }
-W64(shell32, Shell_NotifyIconW, int, uint32_t m, void *d) { return 1; }
 W64(ole32, CoInitialize, uint32_t, void *r) { return 0; }
 W64(ole32, OleInitialize, uint32_t, void *r) { return 0; }
 W64(ole32, OleUninitialize, void, void) {}

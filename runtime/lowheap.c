@@ -143,7 +143,9 @@ void *lo_alloc(uint32_t size, int zero) {
     uint32_t c = cls_for(need);
     uint8_t *blk;
     if (c == LARGE) {
-        uint32_t a = pages_alloc_locked(need);
+        /* +64: programs read a few bytes past a block's end (TrackMania's memcpy tail reads 8 bytes as two dwords).
+           On Windows the heap always continues there; here a block ending on a page edge met an unmapped page. */
+        uint32_t a = pages_alloc_locked(need + 64);
         pthread_mutex_unlock(&g_lock);
         if (!a) return 0;
         blk = P(a);
@@ -154,7 +156,7 @@ void *lo_alloc(uint32_t size, int zero) {
         uint32_t span = 256 << 10, bs = cls_size[c];
         uint32_t a = pages_alloc_locked(span);
         if (!a) { pthread_mutex_unlock(&g_lock); return 0; }
-        for (uint32_t o = 0; o + bs <= span; o += bs) { uint8_t *p = P(a + o); ((uint32_t *)p)[0] = FREED; ((uint32_t *)p)[1] = c; *(void **)(p + 8) = cls_free[c]; cls_free[c] = p; }
+        for (uint32_t o = 0; o + bs + 64 <= span; o += bs) {   /* the span's last 64 bytes stay readable slack */ uint8_t *p = P(a + o); ((uint32_t *)p)[0] = FREED; ((uint32_t *)p)[1] = c; *(void **)(p + 8) = cls_free[c]; cls_free[c] = p; }
     }
     blk = cls_free[c]; cls_free[c] = *(void **)(blk + 8);
     pthread_mutex_unlock(&g_lock);
@@ -163,14 +165,25 @@ void *lo_alloc(uint32_t size, int zero) {
     return blk + 16;
 }
 
+/* Whether p can be a block this heap handed out: 16-byte aligned, inside the low heap's range, with a valid class in
+   its header. A program that frees something else (Dungeon Crawl freed 0x46) had the header read from page zero. */
+int lo_owns(const void *p) {
+    uint32_t a = A32(p);
+    if ((a & 15) || a < PE2_HEAP_LO + 16 || a >= PE2_HEAP_HI) return 0;
+    uint32_t c = ((const uint32_t *)((const uint8_t *)p - 16))[1];
+    return c == LARGE || c < ncls;
+}
 void lo_free(void *p) {
     if (!p) return;
+    static int nofree = -1; if (nofree < 0) nofree = getenv("PE2_NOFREE") != 0;   /* diagnosis: a use after free stops when nothing is freed */
+    if (nofree) return;
+    if (!lo_owns(p)) { static int told; if (told++ < 8) fprintf(stderr, "pe2: free of a pointer DAISY did not allocate (%#x); ignored\n", A32(p)); return; }
     uint8_t *blk = (uint8_t *)p - 16;
     uint32_t c = ((uint32_t *)blk)[1];
     if (c == LARGE) {
         uint32_t sz = ((uint32_t *)blk)[0];
         if (sz & FREED) { static int told; if (told++ < 8) fprintf(stderr, "pe2: a large block was freed twice (%p); the second free is ignored\n", p); return; }
-        ((uint32_t *)blk)[0] = sz | FREED; pages_free(A32(blk), sz + 16); return;
+        ((uint32_t *)blk)[0] = sz | FREED; pages_free(A32(blk), sz + 16 + 64); return;   /* the size lo_alloc took, slack included */
     }
     if (c >= ncls) { fprintf(stderr, "pe2: lo_free of bad pointer %p\n", p); return; }
     pthread_mutex_lock(&g_lock);

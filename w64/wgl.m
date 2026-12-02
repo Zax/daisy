@@ -12,6 +12,9 @@ W64(opengl32, wglMakeCurrent, int, void *dc, void *c) { return glc_make_current(
 W64(opengl32, wglGetCurrentContext, void *, void) { return t_glc; }
 W64(opengl32, wglGetCurrentDC, void *, void) { return t_dc; }
 W64(opengl32, wglShareLists, int, void *a, void *b) { return 1; }
+W64(opengl32, glTexStorage1D, void, GLenum t, GLsizei l, GLenum i, GLsizei w) { glc_TexStorage1D(t, l, i, w); }
+W64(opengl32, glTexStorage2D, void, GLenum t, GLsizei l, GLenum i, GLsizei w, GLsizei h) { glc_TexStorage2D(t, l, i, w, h); }
+W64(opengl32, glTexStorage3D, void, GLenum t, GLsizei l, GLenum i, GLsizei w, GLsizei h, GLsizei d) { glc_TexStorage3D(t, l, i, w, h, d); }
 W64(opengl32, wglGetProcAddress, void *, const char *n) {
     void *f = n ? w64_find_native("opengl32.dll", n) : 0;
     if (glc_trace() && !f) fprintf(stderr, "gl: wglGetProcAddress(%s) = 0\n", n ? n : "(null)");

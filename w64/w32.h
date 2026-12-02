@@ -63,6 +63,7 @@ uint64_t w32_gcall(void *fn, int n, const uint64_t *args);                      
 #define GCALL(type, f, n, ...) ((type)w32_gcall((void *)(f), (n), (const uint64_t[]){W32_CAT(W32_M, W32_N(__VA_ARGS__))(__VA_ARGS__)}))
 /* a copy below 4 GB of a buffer of ours that a callback reads (each thread has its own ring of these) */
 void *w32_low(const void *p, size_t n);
+uint64_t w32_px(uint32_t v);                                                              /* a stored 32-bit pointer, widened */
 #define W32_LOW(p, n) w32_low((p), (n))
 /* a window procedure of ours, as an address the program can call and store */
 void *w32_proc(void *native);

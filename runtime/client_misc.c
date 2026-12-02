@@ -96,6 +96,11 @@ COM(IDirectInput8A, CreateDevice, 4) {
 }
 COM(IDirectInput8A, EnumDevices, 5) { return 0; }
 COM(IDirectInput8A, GetDeviceStatus, 2) { return 0; }
+COM(IDirectInput8A, RunControlPanel, 3) { return 0; }
+COM(IDirectInput8A, Initialize, 3) { return 0; }
+COM(IDirectInput8A, FindDevice, 4) { return 0x80040154; }                     /* DIERR_DEVICENOTREG */
+COM(IDirectInput8A, EnumDevicesBySemantics, 6) { return 0; }                  /* no devices */
+COM(IDirectInput8A, ConfigureDevices, 5) { return 0x80004001; }
 COM(IDirectInputDevice8A, QueryInterface, 3) { return 0x80004002; }
 COM(IDirectInputDevice8A, AddRef, 1) { return ++((uint32_t *)P(a[0]))[1]; }
 COM(IDirectInputDevice8A, Release, 1) { didev *d = P(a[0]); uint32_t r = --d->ref;
@@ -154,6 +159,23 @@ COM(IDirectInputDevice8A, SetCooperativeLevel, 3) { didev *d = P(a[0]); d->exclu
 COM(IDirectInputDevice8A, GetDeviceInfo, 2) { uint32_t *i = P(a[1]); uint32_t sz = i[0]; memset(i + 1, 0, sz - 4); return 0; }
 COM(IDirectInputDevice8A, GetObjectInfo, 4) { return 0x80070057; }
 COM(IDirectInputDevice8A, Poll, 1) { pump_if_main(); return 1; }   /* DI_NOEFFECT */
+/* keyboard and mouse have no force feedback: no effects to list or make (TrackMania asks EnumEffects at start-up; a
+   missing method used to end the program) */
+COM(IDirectInputDevice8A, RunControlPanel, 3) { return 0; }
+COM(IDirectInputDevice8A, Initialize, 4) { return 0; }
+COM(IDirectInputDevice8A, CreateEffect, 5) { if (a[3]) *(uint32_t *)P(a[3]) = 0; return 0x80004001; }   /* DIERR_UNSUPPORTED */
+COM(IDirectInputDevice8A, EnumEffects, 4) { return 0; }
+COM(IDirectInputDevice8A, GetEffectInfo, 3) { return 0x80040154; }
+COM(IDirectInputDevice8A, GetForceFeedbackState, 2) { return 0x80004001; }
+COM(IDirectInputDevice8A, SendForceFeedbackCommand, 2) { return 0x80004001; }
+COM(IDirectInputDevice8A, EnumCreatedEffectObjects, 4) { return 0; }
+COM(IDirectInputDevice8A, Escape, 2) { return 0x80004001; }
+COM(IDirectInputDevice8A, SendDeviceData, 5) { return 0x80004001; }
+COM(IDirectInputDevice8A, EnumEffectsInFile, 5) { return 0x80004001; }
+COM(IDirectInputDevice8A, WriteEffectToFile, 5) { return 0x80004001; }
+COM(IDirectInputDevice8A, BuildActionMap, 4) { return 0x80004001; }
+COM(IDirectInputDevice8A, SetActionMap, 4) { return 0x80004001; }
+COM(IDirectInputDevice8A, GetImageInfo, 2) { return 0x80004001; }
 
 /* ---------------- winmm (waveOut has no device; DirectSound is in dsound.c) ---------------- */
 NATIVE(winmm, timeGetTime, 0) { struct timespec t; clock_gettime(CLOCK_UPTIME_RAW, &t); return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
@@ -169,6 +191,12 @@ NATIVE(winmm, waveOutPause, 1) { return 6; }
 NATIVE(winmm, waveOutRestart, 1) { return 6; }
 NATIVE(winmm, waveOutSetVolume, 2) { return 6; }
 NATIVE(winmm, waveOutGetNumDevs, 0) { return 0; }
+NATIVE(winmm, waveOutGetDevCapsA, 3) { return 2; }                    /* MMSYSERR_BADDEVICEID: no waveOut devices (sound goes through DirectSound/XAudio2) */
+NATIVE(winmm, waveOutGetDevCapsW, 3) { return 2; }
+NATIVE(winmm, waveOutGetErrorTextA, 3) { if (a[1] && a[2]) *(char *)P(a[1]) = 0; return 0; }
+NATIVE(winmm, waveOutGetErrorTextW, 3) { if (a[1] && a[2]) *(uint16_t *)P(a[1]) = 0; return 0; }
+NATIVE(user32, GetRawInputDeviceInfoA, 4) { return 0xffffffffu; }      /* no raw-input devices are listed, so none can be asked about */
+NATIVE(user32, GetRawInputDeviceInfoW, 4) { return 0xffffffffu; }
 NATIVE(winmm, mixerOpen, 5) { return 6; }
 NATIVE(winmm, mixerClose, 1) { return 6; }
 NATIVE(winmm, mixerGetDevCapsA, 3) { return 6; }
@@ -190,7 +218,9 @@ NATIVE(ole32, CoCreateInstance, 5) {
     { uint32_t x = pe2_xaudio2_object(g); if (x) { *(uint32_t *)P(a[4]) = x; return 0; } }
     if (g[0] == 0xcacaf262u || g[0] == 0x317d06e8u) { *(uint32_t *)P(a[4]) = pe2_wic_create(); return 0; } fprintf(stderr, "pe2: CoCreateInstance %08x not available\n", g[0]); *(uint32_t *)P(a[4]) = 0; return 0x80040154; }
 NATIVE(ole32, StringFromGUID2, 3) {
-    uint8_t *g = P(a[0]); char t[48];
+    /* a null GUID reads as GUID_NULL: VLC formats one on its way out when the WASAPI device list is not there */
+    static const uint8_t zero[16]; const uint8_t *g = a[0] ? P(a[0]) : zero; char t[48];
+    if (!a[1] || a[2] < 39) return 0;
     snprintf(t, sizeof t, "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", *(uint32_t *)g, *(uint16_t *)(g + 4), *(uint16_t *)(g + 6),
              g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
     return u2w(t, P(a[1]), a[2]) + 1;

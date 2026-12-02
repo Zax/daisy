@@ -84,7 +84,7 @@ static const a64_thunk *thunk_at(uint64_t a) {
 uint8_t w64_missing_tab[16 * 4096];              /* missing imports: addresses only, never run */
 uint8_t w64_tramp_ret[16];                       /* the end marker of an exception handler call (seh.c reads it) */
 static uint8_t a64_end[16], a64_fiber_end[16];   /* the end marker of any other call from here; a fiber's return */
-void w64_missing(uint32_t i); void w64_tend(uint32_t);
+uint64_t w64_missing(uint32_t i); void w64_tend(uint32_t);
 __attribute__((noreturn)) void w64_raise(void *c, uint32_t code, uint32_t flags, uint32_t n, const uint64_t *p);
 __attribute__((noreturn)) void w64_unwind_ex(void *c0, uint64_t target, uint64_t ip, void *r, uint64_t ret);
 
@@ -153,7 +153,7 @@ void a64_go(cpu_t *c) {
             else t->thunk(c);
             c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue; }
         if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) {
-            w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16)); c->r[0] = 0;
+            c->r[0] = w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16));
             c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue;
         }
         if (a == (uintptr_t)a64_fiber_end) { w64_tend(0); pthread_exit(0); }
