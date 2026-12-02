@@ -1614,6 +1614,16 @@ class Disc64:
                     if t: skip.append((t, e + 8))
                 iv += 20
             def skipped(a): return any(s0 <= a < s1 for s0, s1 in skip)
+            # the end of a string is not a pointer: with a large image (Rocks'n'Diamonds reaches 80 MB with its .bss)
+            # the last few characters of a string and its zero padding ("ode" then five zeros, 0x65646f) read as an
+            # address inside it. Moving one rewrote the text: a config token stopped matching its suffix and the
+            # game's own list check found one entry too many. A word that carries on the text before it (printable
+            # byte before it; printable bytes, then only zeros) is left alone. A real pointer table is preceded by
+            # another pointer or a zero, whose last byte is 0.
+            def text_tail(a, v):
+                if a == 0 or not 0x20 <= pe.img[a - 1] < 0x7f: return False
+                bs = v.to_bytes(8, 'little').rstrip(b'\0')
+                return bool(bs) and all(0x20 <= c < 0x7f for c in bs)
             for _, va, sz, _, _, ch in pe.secs:
                 if ch & 0x20000000:
                     # MinGW keeps its constructor and destructor lists in the code section (__CTOR_LIST__ and
@@ -1636,6 +1646,7 @@ class Disc64:
                 for a in range(va, min(va + sz, pe.size) - 7, 8):
                     v = struct.unpack_from('<Q', pe.img, a)[0]
                     if lo1 <= v < hi and skipped(a): continue
+                    if lo1 <= v < hi and text_tail(a, v): continue
                     if lo1 <= v < hi: struct.pack_into('<Q', pe.img, a, v + delta); k += 1
             print(f'{os.path.basename(pe.path)}: no relocations; moved {k} pointers in its data to {base:#x}')
             # its code is not position-independent either: array indexing names image addresses beside a register
