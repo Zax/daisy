@@ -320,9 +320,16 @@ static void *nat_handle(const char *name) {
     pthread_mutex_unlock(&mu); return r ? r : (void *)name;
 }
 static void *w64_module_(const char *name);
+/* a library DAISY left out because it links Chromium (daisy64.py: CEF makes its code while it runs) opens as an empty
+   module whose every function answers 0: a program that requires the file to open (OBS 32 checks its core plug-ins by
+   name) starts, and the plug-in's start function answering 0 reads as "declined to start", as on a PC without it */
+__attribute__((weak)) const char *const app_standins[] = {0};   /* the build's list (mods.c) replaces it */
+static const char *standin(const char *b) { for (int i = 0; app_standins[i]; i++) if (!strcasecmp(app_standins[i], b)) return app_standins[i]; return 0; }
+static WINAPI64 uint64_t standin_zero(void) { return 0; }
 void *w64_module(const char *name) { void *h = w64_module_(name); for (int i = 0; h && i < g_nmods; i++) if ((void *)g_mods[i]->base == h) return h; return h ? nat_handle(h) : 0; }
 static void *w64_module_(const char *name) {
     for (const char *q = name; *q; q++) if (*q == '\\' || *q == '/') name = q + 1; char b[256]; snprintf(b, sizeof b, "%s%s", name, strchr(name, '.') ? "" : ".dll"); if (b[0] && b[strlen(b) - 1] == '.') b[strlen(b) - 1] = 0;
+    { const char *q = standin(b); if (q) return (void *)q; }
     static char *missd[64]; static int missn; for (int i = 0; i < missn && i < 64; i++) if (missd[i] && !strcasecmp(missd[i], b)) return 0; /* programs ask for the same absent library thousands of times */
     for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, b)) return (void *)g_mods[i]->base;
     { const w64_mod *d = load_deferred(b); if (d) return (void *)d->base; }
@@ -343,6 +350,7 @@ void *w64_proc(void *h, const char *fn) {
        VLC asks kernel32 for it, and when it is found skips setting up its condition-variable calls, then calls one
        through a null pointer. A program's import of it from the api set still binds. */
     if (!strncasecmp((const char *)h, "kernel32", 8) && (!strcmp(fn, "WaitOnAddress") || !strcmp(fn, "WakeByAddressAll") || !strcmp(fn, "WakeByAddressSingle"))) return 0;
+    if (standin((const char *)h)) return (void *)standin_zero;
     return find_native(h, fn);
 }
 const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a - g_mods[i]->base < g_mods[i]->size) return g_mods[i]; return 0; }

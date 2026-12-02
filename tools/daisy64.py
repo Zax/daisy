@@ -40,6 +40,10 @@ files = {f.lower(): os.path.join(SYS, f) for f in os.listdir(SYS)}; files.update
 # before its own window. It is left out together with every library that links to it (OBS's browser source plug-in);
 # OBS loads its plug-ins by name and starts without one that is absent, so it runs with no browser source.
 CEF = ('libcef.dll', 'chrome_elf.dll')
+# Chromium itself is not copied into the app (over 200 MB that cannot run); a library that links it keeps its file and
+# opens as an empty stand-in (w64/loader.c standin): OBS 32 requires its browser plug-in to open, and starts without it
+# when its start function answers 0
+cef_out = []
 def _uses_cef(f):
     try: return any(d in CEF for d, _ in pe64.PE64(files[f]).imports())
     except Exception: return False
@@ -47,7 +51,7 @@ def visit(f):
     if f in seen: return
     seen.add(f)
     if f in CEF or (f != exe.lower() and _uses_cef(f)):
-        skip.add(f); print('not built (Chromium, whose code is made while it runs): ' + f + ' - the program runs without it', flush=True); return
+        skip.add(f); cef_out.append(os.path.basename(files[f])); print('not built (Chromium, whose code is made while it runs): ' + f + ' - the program runs without it', flush=True); return
     for d in sorted({d for d, _ in pe64.PE64(files[f]).imports()}):
         if d in files and d not in skip and not d.startswith(NATIVE): visit(d)
     if any('__CxxFrameHandler' in (n if isinstance(n, (list, tuple)) else [n]) for d, n in pe64.PE64(files[f]).imports()) and 'vcruntime140.dll' in files: visit('vcruntime140.dll')
@@ -125,7 +129,7 @@ for i, f in enumerate(order):
     if pfx in regs: regs.remove(pfx)
     if pfx in late: late.remove(pfx)
     print(f'not built ({e}): {f} - the program runs without it', flush=True)
-open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n'
+open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + 'const char *const app_standins[] = {' + ''.join('"%s", ' % x for x in cef_out if x.lower() not in CEF) + '0};\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n'
     + ''.join(f'extern const char {r}_lt[];\n' for r in late) + 'const void *const app_late[] = {' + ''.join(f'{r}_lt, ' for r in late) + '0};\n'
     + ('' if ARCH != 'arm64' else 'typedef struct { const w64_mod *m; const void *code; const uint8_t *img; } a64_reg;\n'
        + ''.join(f'extern const char {r}a_mod[]; extern const uint8_t {r}_img[];\n' for r in regs)
@@ -180,7 +184,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
                     try: n += os.lstat(os.path.join(r, f)).st_size
                     except OSError: pass
         return n
-    tot = tree_bytes(top); cp = subprocess.Popen(['rsync', '-a', '--exclude', '*.exe', top.rstrip('/') + '/', L + '/data/'])
+    tot = tree_bytes(top); cp = subprocess.Popen(['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
     while cp.poll() is None: progress('data', tree_bytes(L + '/data'), tot); time.sleep(0.5)
     if cp.returncode: sys.exit('could not copy the program files')
     progress('data', 1, 1)
@@ -222,5 +226,5 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
     subprocess.run(['bash', '-s'], input=f'cd "{L}" && ' + script.split('\n', 1)[1], text=True, check=True)
 else:
     subprocess.run(['ssh', host, f'rm -rf {R}/src {R}/Resources; mkdir -p {R}/data'], check=True); subprocess.run(['rsync', '-a', B + '/src', B + '/Resources', f'{host}:{R}/'], check=True)
-    subprocess.run(['rsync', '-a', '--exclude', '*.exe', top.rstrip('/') + '/', f'{host}:{R}/data/'], check=True)
+    subprocess.run(['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', f'{host}:{R}/data/'], check=True)
     subprocess.run(['ssh', host, 'bash -s'], input=script, text=True)

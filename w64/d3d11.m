@@ -630,3 +630,6 @@ static WINAPI64 uint32_t d3dcompile(const void *src, uint64_t n, const char *src
     free(lb); return 0x80004005; }
 /* every D3DCompiler version a program may ask for by name (OBS tries 49 down to 33) */
 W64ADDR(d3dcompiler_47, D3DCompile, d3dcompile) W64ADDR(d3dcompiler_46, D3DCompile, d3dcompile) W64ADDR(d3dcompiler_43, D3DCompile, d3dcompile)
+/* an empty blob of the size asked for: OBS builds its shader cache entries in one */
+static WINAPI64 int32_t d3dcreateblob(uint64_t n, obj **o) { if (!o) return 0x80070057; *o = blob(0, 0); if (n) { free((*o)->shadow); (*o)->shadow = calloc(1, n); (*o)->size = (uint32_t)n; } return 0; }
+W64ADDR(d3dcompiler_47, D3DCreateBlob, d3dcreateblob) W64ADDR(d3dcompiler_46, D3DCreateBlob, d3dcreateblob) W64ADDR(d3dcompiler_43, D3DCreateBlob, d3dcreateblob)
