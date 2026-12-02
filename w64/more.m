@@ -8,9 +8,19 @@
 #include <pthread.h>
 #include <unistd.h>
 void *w64_native_fn(const char *, const char *); int w64_wide(const uint16_t *, char *, int);
+#ifdef DAISY_W32
+static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x34) = e; }   /* a 32-bit program's TEB keeps it at 0x34 */
+#else
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
+#endif
 #define K(n, r, ...) W64(KERNEL32, n, r, __VA_ARGS__)
+#ifdef DAISY_W32
+/* not for 32-bit programs: a stub declared without its parameters would pop none of a stdcall caller's arguments;
+   the loader's own stub for a missing function knows each one's argument size (tools/apiargs.json.gz) */
+#define NO(d, n, code, val)
+#else
 #define NO(d, n, code, val) W64(d, n, uint64_t, void) { err(code); return val; }
+#endif
 /* kernel32 */
 typedef struct { int kind; pthread_t t; int done; uint32_t code; } thr;
 K(GetExitCodeProcess, int, void *p, uint32_t *c) { *c = 259; return 1; }
@@ -23,7 +33,7 @@ K(FreeConsole, int, void) { return 1; }
 K(GetLargePageMinimum, uint64_t, void) { return 0; }
 K(IsValidLocale, int, uint32_t l, uint32_t f) { return l == 0x409 || l == 0x400 || l == 0x7f; }
 K(GetThreadLocale, uint32_t, void) { return 0x409; }
-K(EnumSystemLocalesW, int, WINAPI64 int (*f)(const uint16_t *), uint32_t fl) { static const uint16_t l[] = {'0','0','0','0','0','4','0','9',0}; f(l); return 1; }
+K(EnumSystemLocalesW, int, WINAPI64 int (*f)(const uint16_t *), uint32_t fl) { static const uint16_t l[] = {'0','0','0','0','0','4','0','9',0}; GCALL(int, f, 1, l); return 1; }   /* GCALL: a 32-bit program's procedure too */
 K(DosDateTimeToFileTime, int, uint16_t d, uint16_t t, uint64_t *o) { struct tm m = {0}; m.tm_year = (d >> 9) + 80; m.tm_mon = ((d >> 5) & 15) - 1; m.tm_mday = d & 31; m.tm_hour = t >> 11; m.tm_min = (t >> 5) & 63; m.tm_sec = (t & 31) * 2; *o = ((uint64_t)timegm(&m) + 11644473600ull) * 10000000ull; return 1; }
 K(GetDateFormatW, int, uint32_t l, uint32_t f, const uint16_t *st, const uint16_t *fm, uint16_t *o, int n) { char b[32]; time_t t = time(0); struct tm m; localtime_r(&t, &m); int y = m.tm_year + 1900, mo = m.tm_mon + 1, d = m.tm_mday; if (st) { y = st[0]; mo = st[1]; d = st[3]; } int k = snprintf(b, 32, "%d/%d/%d", mo, d, y) + 1; if (n) for (int i = 0; i < k && i < n; i++) o[i] = b[i]; return k; }
 K(GetTimeFormatW, int, uint32_t l, uint32_t f, const uint16_t *st, const uint16_t *fm, uint16_t *o, int n) { char b[32]; time_t t = time(0); struct tm m; localtime_r(&t, &m); int h = m.tm_hour, mi = m.tm_min, s = m.tm_sec; if (st) { h = st[4]; mi = st[5]; s = st[6]; } int k = snprintf(b, 32, "%d:%02d:%02d %s", h % 12 ? h % 12 : 12, mi, s, h < 12 ? "AM" : "PM") + 1; if (n) for (int i = 0; i < k && i < n; i++) o[i] = b[i]; return k; }
@@ -75,8 +85,10 @@ W64(msvcrt, _jn, double, int n, double x) { return jn(n, x); }
 W64(msvcrt, _y0, double, double x) { return y0(x); }
 W64(msvcrt, _y1, double, double x) { return y1(x); }
 W64(msvcrt, _yn, double, int n, double x) { return yn(n, x); }
+#ifndef DAISY_W32   /* 64-bit C++ names */
 static WINAPI64 void ti_dtor(void *t) {} static WINAPI64 void cxx_term(void) { fprintf(stderr, "w64: terminate\n"); abort(); }
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_ti = {"msvcrt.dll", "??1type_info@@UEAA@XZ", (void *)ti_dtor}, r_tm = {"msvcrt.dll", "?terminate@@YAXXZ", (void *)cxx_term};
+#endif
 W64(userenv, GetUserProfileDirectoryW, int, void *t, uint16_t *o, uint32_t *n) { static const char p[] = "C:\\daisy"; if (!o || *n < sizeof p) { *n = sizeof p; err(122); return 0; } for (unsigned i = 0; i < sizeof p; i++) o[i] = p[i]; *n = sizeof p; return 1; }
 NO(winhttp, WinHttpOpen, 12029, 0)
 static uint32_t ntio(const char *fn, void *h, uint64_t *iosb, void *b, uint32_t n) { uint32_t k = 0; int r = ((WINAPI64 int (*)(void *, void *, uint32_t, uint32_t *, void *))w64_native_fn("KERNEL32.dll", fn))(h, b, n, &k, 0); uint32_t st = r ? (*fn == 'R' && n && !k ? 0xc0000011u : 0) : 0xc0000008u; if (iosb) { iosb[0] = st; iosb[1] = k; } return st; }

@@ -29,6 +29,13 @@ TOOLS = {'vbsp', 'vvis', 'vrad', 'hlmv', 'hammer', 'hammerplusplus', 'studiomdl'
          'shadercompile', 'height2normal', 'motionmapper', 'qc_eyes', 'dmxconvert', 'dmxedit', 'glview', 'demoinfo', 'vbspinfo',
          'mksheet', 'normal2ssbump', 'splitskybox', 'vtf2tga', 'tgadiff', 'vice', 'unrealcef', 'crashreportclient', 'ue4prereqsetup_x64',
          'addoninstaller', 'elementviewer', 'makescenesimage', 'hlfaceposer', 'srcds', 'srcds_console', 'vmpi_service', 'vmpi_transfer', 'captioncompiler'}
+def gui(f):
+    """a windowed program (subsystem 2) outranks a console one beside it: Xash3D's model tool mdldec.exe is bigger
+    than the game and was picked"""
+    try:
+        with open(f, 'rb') as h: d = h.read(4096)
+        o = struct.unpack_from('<I', d, 0x3c)[0]; return struct.unpack_from('<H', d, o + 24 + 68)[0] == 2
+    except Exception: return False
 def norm(s): return re.sub(r'[^a-z0-9]', '', s.lower())
 def exes(d):
     r = []; root = norm(os.path.basename(os.path.normpath(d)))
@@ -41,7 +48,7 @@ def exes(d):
         s = os.path.getsize(g); q = os.path.dirname(g); dat = glob.glob(glob.escape(g[:-4]) + '_Data')
         # the program named after the game's folder is the game, even when a tool beside it is bigger
         src = os.path.isfile(os.path.join(os.path.dirname(g), 'bin', 'engine.dll'))   # a Source engine game: its launcher sits above bin\\engine.dll
-        r.append((s + (1 << 40 if dat or 'shipping' in n else 0) + (1 << 41 if root and norm(n[:-4]) == root else 0) + (1 << 42 if src else 0) + (b == 64) * (1 << 20), g, b))
+        r.append((s + (1 << 39 if gui(g) else 0) + (1 << 40 if dat or 'shipping' in n else 0) + (1 << 41 if root and norm(n[:-4]) == root else 0) + (1 << 42 if src else 0) + (b == 64) * (1 << 20), g, b))
     return sorted(r, reverse=True)
 def sections(f):
     try:
@@ -64,6 +71,19 @@ if pick: e = [x for x in e if x[1] == pick] or [(0, pick, pe(pick))]
 if not e: sys.exit('no Windows program found')
 if '.bind' in sections(e[0][1]): sys.exit("the game's program is locked by Steam's DRM (SteamStub), which DAISY cannot rewrite")
 _, g, b = e[0]; f = os.path.dirname(g); top = f; eng = ''
+def clr(x):   # a .NET assembly: its PE has a CLR runtime header (data directory 14)
+    try:
+        with open(x, 'rb') as h: d = h.read(4096)
+        o = struct.unpack_from('<I', d, 0x3c)[0] + 24; dd = o + (112 if struct.unpack_from('<H', d, o)[0] == 0x20b else 96)
+        return struct.unpack_from('<I', d, dd + 14 * 8)[0] != 0
+    except Exception: return False
+# .NET and Unity Mono programs compile their code while running (a JIT); DAISY rewrites code ahead of time, so the app
+# it made started and did nothing (HandBrake). Say so instead.
+if clr(g) or os.path.exists(os.path.splitext(g)[0] + '.runtimeconfig.json') or os.path.exists(f + '/hostfxr.dll') \
+        or clr(os.path.splitext(g)[0] + '.dll'):
+    sys.exit(f'{os.path.basename(g)} is a .NET program, which makes its code while it runs; DAISY cannot rewrite it ahead of time')
+if os.path.exists(f + '/UnityPlayer.dll') and not os.path.exists(f + '/GameAssembly.dll') and os.path.isdir(f + '/MonoBleedingEdge'):
+    sys.exit(f'{os.path.basename(g)} is a Unity Mono game, which makes its code while it runs; DAISY cannot rewrite it ahead of time')
 if f.replace('\\', '/').endswith('Binaries/Win64'): top = os.path.dirname(os.path.dirname(os.path.dirname(f))); eng = 'Unreal'
 elif os.path.exists(f + '/UnityPlayer.dll'): eng = 'Unity IL2CPP' if os.path.exists(f + '/GameAssembly.dll') else 'Unity Mono (makes code while running: not supported)'
 print(json.dumps(dict(folder=f, exe=os.path.basename(g), bits=b, top=top, engine=eng, anticheat=anticheat.found(top), offline=bool(anticheat.found(top)))))

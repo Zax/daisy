@@ -212,7 +212,7 @@ NATIVE(advapi32, RegQueryInfoKeyW, 12) {
     return 0;
 }
 NATIVE(advapi32, RegFlushKey, 1) { pthread_mutex_lock(&g_rl); reg_load(); reg_save(); pthread_mutex_unlock(&g_rl); return 0; }
-NATIVE(advapi32, GetUserNameA, 2) { strcpy(P(a[0]), "Player"); *(uint32_t *)P(a[1]) = 7; return 1; }
+NATIVE(advapi32, GetUserNameA, 2) { if (!a[0] || *(uint32_t *)P(a[1]) < 7) { *(uint32_t *)P(a[1]) = 7; set_last_error(122); return 0; } strcpy(P(a[0]), "Player"); *(uint32_t *)P(a[1]) = 7; return 1; }   /* a size query first (PuTTY) */
 
 /* ---------------- sockets ---------------- */
 static void wsa_err(void) {
@@ -398,9 +398,9 @@ NATIVE(shell32, SHFileOperationW, 1) { return 0; }
 NATIVE(shell32, ShellExecuteExA, 1) { set_last_error(2); return 0; }
 NATIVE(shell32, ShellExecuteA, 6) { return 2; }
 NATIVE(dbghelp, MiniDumpWriteDump, 7) { return 0; }
-NATIVE(psapi, GetModuleInformation, 4) { memset(P(a[2]), 0, a[3]); return 0; }
+NATIVE(psapi, GetModuleInformation, 4) { uint32_t pe2_k32_modinfo(const uint32_t *); return pe2_k32_modinfo(a); }
 NATIVE(psapi, GetProcessMemoryInfo, 3) { memset(P(a[1]), 0, a[2]); return 1; }
-NATIVE(psapi, EnumProcessModules, 4) { *(uint32_t *)P(a[3]) = 0; return 1; }
+NATIVE(psapi, EnumProcessModules, 4) { uint32_t pe2_k32_enummods(const uint32_t *); return pe2_k32_enummods(a); }
 /* PERFORMANCE_INFORMATION (14 dwords, counts in pages): reported like a 2 GB machine with 1.5 GB free, the shape
    a 2005 game expects; real numbers would overflow its 32-bit arithmetic. */
 NATIVE(psapi, GetPerformanceInfo, 2) {
@@ -414,14 +414,52 @@ NATIVE(psapi, GetModuleBaseNameA, 4) { const char *n = pe2_module_name(a[1] ? a[
 NATIVE(psapi, GetModuleFileNameExA, 4) { snprintf(P(a[2]), a[3], "%s\\%s", pe2_gamedir_win, pe2_program_exe); return strlen(P(a[2])); }
 /* File info for the shell: no icons; the display name is the file's own name */
 static uint32_t shfi(uint32_t path, uint32_t out, uint32_t cb, uint32_t fl, int wide) {
-    if (!out) return path ? 1 : 0; memset(P(out), 0, cb);
+    if (!out) { if (fl & 0x4000) { uint32_t pe2_sys_imagelist(int); return pe2_sys_imagelist(fl & 1); } return path ? 1 : 0; } memset(P(out), 0, cb);
     if (path && !(fl & 8)) {
         char n[260]; if (wide) { const uint16_t *s = P(path); int i = 0; for (; s[i] && i < 259; i++) n[i] = (char)s[i]; n[i] = 0; } else snprintf(n, sizeof n, "%s", (const char *)P(path));
         const char *b = n; for (const char *p = n; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
         if (wide) { uint16_t *d = (uint16_t *)((uint8_t *)P(out) + 12); for (int i = 0; b[i] && i < 259; i++) d[i] = (uint8_t)b[i]; }
         else snprintf((char *)P(out) + 12, 260, "%s", b);
     }
+    if (fl & 0x4000) { uint32_t pe2_sys_imagelist(int); return pe2_sys_imagelist(fl & 1); }   /* SHGFI_SYSICONINDEX: the list itself */
     return 1;
 }
 NATIVE(shell32, SHGetFileInfoW, 5) { return shfi(a[0], a[2], a[3], a[4], 1); }
 NATIVE(shell32, SHGetFileInfoA, 5) { return shfi(a[0], a[2], a[3], a[4], 0); }
+
+/* getaddrinfo / freeaddrinfo / getnameinfo (OpenArena, Teeworlds): the Mac's answers in Windows' 32-bit layouts.
+   addrinfo = {flags, family, socktype, protocol, addrlen, canonname, addr, next}, 32 bytes; a Windows sockaddr has no
+   length byte, and AF_INET6 is 23 there (30 here). One block per result holds the record and its address. */
+static int af_w2m(int f) { return f == 23 ? AF_INET6 : f; }
+static int af_m2w(int f) { return f == AF_INET6 ? 23 : f; }
+NATIVE(ws2_32, getaddrinfo, 4) {
+    const char *node = a[0] ? (const char *)P(a[0]) : 0, *serv = a[1] ? (const char *)P(a[1]) : 0;
+    struct addrinfo hint = {0}, *res = 0;
+    if (a[2]) { const uint32_t *h = P(a[2]); hint.ai_flags = (int)h[0] & (AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST); hint.ai_family = af_w2m((int)h[1]); hint.ai_socktype = (int)h[2]; hint.ai_protocol = (int)h[3]; }
+    int e = getaddrinfo(node, serv, &hint, &res);
+    if (e) { uint32_t w = e == EAI_NONAME ? 11001 : e == EAI_AGAIN ? 11002 : e == EAI_SERVICE ? 10109 : e == EAI_FAMILY ? 10047 : 11003; set_last_error(w); *(uint32_t *)P(a[3]) = 0; return w; }
+    uint32_t first = 0, *prev = 0;
+    for (struct addrinfo *r = res; r; r = r->ai_next) {
+        if (r->ai_family != AF_INET && r->ai_family != AF_INET6) continue;
+        uint32_t *o = lo_alloc(32 + 28 + 256, 1); if (!o) break;
+        uint8_t *sa = (uint8_t *)(o + 8); uint16_t fam = (uint16_t)af_m2w(r->ai_family); memcpy(sa, &fam, 2);
+        uint32_t len = r->ai_family == AF_INET ? 16 : 28; memcpy(sa + 2, (uint8_t *)r->ai_addr + 2, len - 2);
+        o[0] = (uint32_t)r->ai_flags; o[1] = fam; o[2] = (uint32_t)r->ai_socktype; o[3] = (uint32_t)r->ai_protocol; o[4] = len; o[6] = A32(sa);
+        if (r->ai_canonname) { char *c = (char *)(sa + 28); snprintf(c, 256, "%s", r->ai_canonname); o[5] = A32(c); }
+        if (prev) prev[7] = A32(o); else first = A32(o); prev = o;
+    }
+    freeaddrinfo(res); *(uint32_t *)P(a[3]) = first;
+    if (!first) { set_last_error(11001); return 11001; }
+    return 0;
+}
+NATIVE(ws2_32, freeaddrinfo, 1) { for (uint32_t p = a[0]; p;) { uint32_t n = ((uint32_t *)P(p))[7]; lo_free(P(p)); p = n; } return 0; }
+NATIVE(ws2_32, getnameinfo, 7) {   /* (sa, salen, host, hostlen, serv, servlen, flags) */
+    const uint8_t *w = P(a[0]); uint16_t fam; memcpy(&fam, w, 2); struct sockaddr_storage ss = {0}; socklen_t l;
+    if (fam == 2) { struct sockaddr_in *s = (void *)&ss; memcpy((uint8_t *)s + 2, w + 2, 14); s->sin_family = AF_INET; s->sin_len = l = sizeof *s; }
+    else if (fam == 23) { struct sockaddr_in6 *s = (void *)&ss; memcpy((uint8_t *)s + 2, w + 2, 26); s->sin6_family = AF_INET6; s->sin6_len = l = sizeof *s; }
+    else { set_last_error(10047); return 10047; }
+    int fl = 0, wf = (int)a[6]; if (wf & 1) fl |= NI_NOFQDN; if (wf & 2) fl |= NI_NUMERICHOST; if (wf & 4) fl |= NI_NAMEREQD; if (wf & 8) fl |= NI_NUMERICSERV; if (wf & 16) fl |= NI_DGRAM;
+    int e = getnameinfo((struct sockaddr *)&ss, l, a[2] ? P(a[2]) : 0, a[2] ? a[3] : 0, a[4] ? P(a[4]) : 0, a[4] ? a[5] : 0, fl);
+    if (e) { set_last_error(11001); return 11001; }
+    return 0;
+}

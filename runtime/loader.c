@@ -152,10 +152,38 @@ static uint32_t code_at(uint32_t orig) {
         while (lo < hi) { uint32_t k = (lo + hi) / 2; if (t[k].orig == orig) return orig; if (t[k].orig < orig) lo = k + 1; else hi = k; }
 #else
         while (lo < hi) { uint32_t k = (lo + hi) / 2; if (t[k].orig == orig) return (uint32_t)t[k].neu; if (t[k].orig < orig) lo = k + 1; else hi = k; }
+        /* a return address the program's unwinder turned back into the original one (pe2_guestify) */
+        lo = 0; hi = (uint32_t)r->desc->nret; t = r->desc->ret;
+        while (t && lo < hi) { uint32_t k = (lo + hi) / 2; if (t[k].orig == orig) return (uint32_t)t[k].neu; if (t[k].orig < orig) lo = k + 1; else hi = k; }
 #endif
     }
     return 0;
 }
+#ifndef __aarch64__
+/* Before a DWARF unwinder (libunwind, libgcc) reads the stack, every return address on it that names rewritten code
+   becomes the original address of that return site, as on Windows; ret maps it back (glue: _pe2_fix_r11). */
+static const pe2_entry **g_rsite; static uint32_t g_nrsite; static pthread_once_t g_rsite_once = PTHREAD_ONCE_INIT;
+static int rsite_cmp(const void *a, const void *b) { uint64_t x = (*(const pe2_entry **)a)->neu, y = (*(const pe2_entry **)b)->neu; return x < y ? -1 : x > y; }
+static void rsite_init(void) {
+    uint32_t n = 0;
+    for (const pe2_modreg *r = pe2_modules; r->name; r++) n += (uint32_t)r->desc->nret;
+    g_rsite = malloc(sizeof *g_rsite * (n ? n : 1));
+    for (const pe2_modreg *r = pe2_modules; r->name; r++) for (uint64_t i = 0; i < r->desc->nret; i++) g_rsite[g_nrsite++] = r->desc->ret + i;
+    qsort(g_rsite, g_nrsite, sizeof *g_rsite, rsite_cmp);
+}
+void pe2_guestify_c(uint32_t esp) {
+    pthread_once(&g_rsite_once, rsite_init);
+    if (!g_nrsite) return;
+    uint32_t top = rd32(pe2_teb + TEB_STACKTOP), n = 0;
+    if (top <= esp || top - esp > (64u << 20)) return;
+    for (uint32_t p = esp; p + 4 <= top; p += 4) {
+        uint32_t v = rd32(P(p)); if (v < 0xa0000000u) continue;
+        uint32_t lo = 0, hi = g_nrsite;
+        while (lo < hi) { uint32_t k = (lo + hi) / 2; uint64_t h = g_rsite[k]->neu; if (h == v) { *(uint32_t *)P(p) = g_rsite[k]->orig; n++; break; } if (h < v) lo = k + 1; else hi = k; }
+    }
+    if (getenv("PE2_TRACE")) fprintf(stderr, "pe2: unwinder: %u return addresses made original\n", n);
+}
+#endif
 static uint64_t g_text_lo, g_text_hi;
 /* Modules whose machine code the program reads (it walks a function's bytes to find a call inside, then hooks it).
    Their code pointers in data (vtables) stay the program's own addresses, so what it reads is the real code; calls
@@ -223,6 +251,7 @@ static int crt_family(const char *d) {
 }
 static int dll_cmp(const char *a, const char *b) {
     if (crt_family(a)) a = "msvcrt.dll"; if (crt_family(b)) b = "msvcrt.dll";
+    if (!strcasecmp(a, "shfolder.dll")) a = "shell32.dll"; if (!strcasecmp(b, "shfolder.dll")) b = "shell32.dll";   /* SHGetFolderPath lives in both */
     if (!strncasecmp(a, "d3dx9_", 6)) a = "d3dx9.dll"; if (!strncasecmp(b, "d3dx9_", 6)) b = "d3dx9.dll";   /* every D3DX 9 version is runtime/d3dx9.m */
     size_t la = strcspn(a, "."), lb = strcspn(b, ".");
     return la != lb || strncasecmp(a, b, la);
@@ -263,6 +292,13 @@ static uint32_t native_hmod(const char *dll) {
     return PE2_STUBS + 0xf0000 + 0x100 * g_nnatdlls++;
 }
 
+/* LuaJIT writes machine code while it runs, and DAISY only runs code it rewrote ahead of time. LuaJIT asks for that
+   memory with MEM_TOP_DOWN; refusing it makes LuaJIT drop the trace and keep running Lua in its interpreter. */
+int pe2_has_luajit(void) {
+    static int found;
+    for (uint32_t i = 0; !found && i < g_nmods; i++) if (memmem(P(g_mods[i].base), g_mods[i].size, "LuaJIT 2.", 9)) found = 1;
+    return found;
+}
 static module *mod_by_base(uint32_t b) { for (uint32_t i = 0; i < g_nmods; i++) if (g_mods[i].base == b) return &g_mods[i]; return 0; }
 static const char *base_name(const char *p) { const char *s = strrchr(p, '\\'); if (!s) s = strrchr(p, '/'); return s ? s + 1 : p; }
 
@@ -305,13 +341,23 @@ static uint32_t export_of(uint32_t base, const char *name, uint32_t ordinal) {
 /* C++ exceptions, setjmp and RTTI: Microsoft's own vcruntime140.dll, which the build adds to a program that needs it */
 static const pe2_modreg *find_reg(const char *name);
 static uint32_t load_module(const char *name);
-static uint32_t crt_cxx(const char *dll, const char *name, uint32_t ordinal) {
-    if (!crt_family(dll) || !find_reg("vcruntime140.dll")) return 0;
+static uint32_t crt_from(const char *src, const char *name, uint32_t ordinal) {
     /* the C runtime family is also a native DLL, so pe2_load_library can hand back its pseudo handle; the C++
        half has to come from the rewritten module itself */
-    uint32_t h = pe2_load_library("vcruntime140.dll");
-    if (h && !mod_by_base(h)) h = load_module("vcruntime140.dll");
+    uint32_t h = pe2_load_library(src);
+    if (h && !mod_by_base(h)) h = load_module(src);
     return h && mod_by_base(h) ? export_of(h, name, ordinal) : 0;
+}
+static uint32_t crt_cxx(const char *dll, const char *name, uint32_t ordinal) {
+    if (!crt_family(dll)) return 0;
+    /* a program that ships its own msvcr100/110/120.dll (LOVE 32-bit) gets what runtime/crt32.c lacks from that DLL,
+       rewritten with it: C++ exceptions (__CxxFrameHandler3, _CxxThrowException), _except_handler4_common, the
+       Concurrency runtime. What crt32 has still comes from crt32, so the program's files and heap stay one. */
+    uint32_t a = 0;
+    if (!strncasecmp(dll, "msvcr", 5) && find_reg(dll)) a = crt_from(dll, name, ordinal);
+    if (!a && find_reg("vcruntime140.dll")) a = crt_from("vcruntime140.dll", name, ordinal);
+    if (getenv("PE2_TRACE")) fprintf(stderr, "pe2: crt %s!%s -> %#x (own module %s)\n", dll, name ? name : "#", a, find_reg(dll) ? "yes" : "no");
+    return a;
 }
 uint32_t pe2_get_proc(uint32_t h, const char *name, uint32_t ordinal) {
     if (mod_by_base(h)) return export_of(h, name, ordinal);
@@ -731,4 +777,15 @@ void pe2_run(const char *exe) {
     module *m = mod_by_base(base);
     pe2_call_game(code_at(base + m->entry_rva), 0, 0, rd32(pe2_teb + TEB_STACKTOP) - 64,
                   0, (uint64_t)(uintptr_t)pe2_teb);
+}
+
+/* the program's own module list (EnumProcessModules, GetModuleInformation): MinGW's libunwind finds each module's
+   unwind tables through it, and with none listed every C++ exception went uncaught (Luanti: "terminating due to
+   uncaught exception" on its first, normally caught, throw) */
+uint32_t pe2_module_bases(uint32_t *out, uint32_t max) {
+    uint32_t n = 0; for (uint32_t i = 0; i < g_nmods; i++) if (g_mods[i].refs || !g_mods[i].is_dll) { if (n < max) out[n] = g_mods[i].base; n++; }
+    return n;
+}
+int pe2_module_info(uint32_t base, uint32_t *size, uint32_t *entry) {
+    module *m = mod_by_base(base); if (!m) return 0; *size = m->size; *entry = m->entry_rva ? m->base + m->entry_rva : 0; return 1;
 }

@@ -23,6 +23,12 @@ static struct { const uint8_t *start; uint64_t len, zero; } g_tls[64];
 static void ***g_tarr; static int g_ntarr, g_captarr; static pthread_mutex_t g_tlsm = PTHREAD_MUTEX_INITIALIZER;
 static void tls_fill(void **arr, uint32_t i) { void *o = arr[i]; arr[i] = calloc(1, g_tls[i].len + g_tls[i].zero + 16); if (g_tls[i].len) memcpy(arr[i], g_tls[i].start, g_tls[i].len); free(o); }
 static const w64_mod *g_mods[256]; static int g_nmods;
+/* LuaJIT writes machine code while it runs; DAISY only runs code it rewrote. See VirtualAlloc in k32.c. */
+int w64_has_luajit(void) {
+    static int found;
+    for (int i = 0; !found && i < g_nmods; i++) if (memmem((void *)g_mods[i]->base, g_mods[i]->size, "LuaJIT 2.", 9)) found = 1;
+    return found;
+}
 #define AT(m, rva, T) ((T *)(uintptr_t)((m)->base + (rva)))
 uint8_t *w64_teb(void) { return pthread_getspecific(g_key); }
 static void w64_thread_notify(uint32_t reason);
@@ -72,10 +78,14 @@ static void *find_native(const char *dll, const char *fn) {
     const char *w64_ole_ord(int); if (fn[0] == '#' && !strcasecmp(want, "oleaut32.dll")) { const char *q = w64_ole_ord(atoi(fn + 1)); if (q) fn = q; }
     if (fn[0] == '#' && !strcasecmp(want, "shell32.dll") && atoi(fn + 1) == 165) fn = "SHCreateDirectory";   /* exported by ordinal only */
     if (fn[0] == '#' && !strcasecmp(want, "comctl32.dll")) { int o = atoi(fn + 1); if (o == 380) fn = "LoadIconMetric"; else if (o == 381) fn = "LoadIconWithScaleDown"; }
+    if (!strcasecmp(want, "ncrypt.dll") && !strncmp(fn, "BCrypt", 6)) want = "bcrypt.dll";   /* MPC-HC takes BCrypt from ncrypt, which forwards it */
     if (!strcasecmp(want, "shfolder.dll")) want = "shell32.dll"; if (!strcasecmp(want, "security.dll")) want = "secur32.dll";
     char dash[96]; snprintf(dash, 96, "%s", want); for (char *q = dash; *q; q++) if (*q == '-') *q = '_'; want = dash;
     for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcasecmp(r[i].dll, want) && !strcmp(r[i].name, fn)) return r[i].fn;
     if (!strcasecmp(want, "ws2_32.dll")) return find_native("wsock32.dll", fn);
+    /* an api-ms-win-* set can be any DLL's door (Audacity: api-ms-win-shcore-obsolete -> shell32 CommandLineToArgvW):
+       the name alone is unique enough across our table */
+    if (!crt && !strncasecmp(dll, "api-ms-win-", 11)) for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcmp(r[i].name, fn)) return r[i].fn;
     /* MinGW programs import the SEH language handler from msvcrt; ours is the one exception dispatch knows (KERNEL32) */
     if (!strcasecmp(want, "msvcrt.dll") && !strcmp(fn, "__C_specific_handler")) return find_native("KERNEL32.dll", fn);
     return 0;
@@ -84,8 +94,10 @@ void *w64_export(const w64_mod *m, const char *name) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), *d = AT(m, nt[(24 + 112) / 4], uint32_t);
     if (!nt[(24 + 112) / 4]) return 0;
     uint32_t *fn = AT(m, d[7], uint32_t), *nm = AT(m, d[8], uint32_t); uint16_t *od = AT(m, d[9], uint16_t);
-    for (uint32_t i = 0; i < d[6]; i++) if (!strcmp(AT(m, nm[i], char), name)) {
-        uint32_t r = fn[od[i]], dr = nt[(24 + 112) / 4], dn = nt[(24 + 116) / 4]; if (r - dr >= dn) return AT(m, r, void);
+    /* by ordinal ("#108": Teeworlds imports FreeType's functions by number): the number less the table's base indexes it */
+    uint32_t oi = 0xffffffffu; if (name[0] == '#') { uint32_t o = (uint32_t)atoi(name + 1); if (o >= d[4] && o - d[4] < d[5]) oi = o - d[4]; else return 0; }
+    for (uint32_t i = 0; i < (oi != 0xffffffffu ? 1 : d[6]); i++) if (oi != 0xffffffffu || !strcmp(AT(m, nm[i], char), name)) {
+        uint32_t r = fn[oi != 0xffffffffu ? oi : od[i]], dr = nt[(24 + 112) / 4], dn = nt[(24 + 116) / 4]; if (r - dr >= dn) return AT(m, r, void);
         char b[256]; snprintf(b, sizeof b, "%s", AT(m, r, char)); char *q = strrchr(b, '.'); if (!q) return 0; *q = 0; char d[270]; snprintf(d, sizeof d, "%s.dll", b);   /* the name lives in another library */
         for (int k = 0; k < g_nmods; k++) if (g_mods[k] != m && !strcasecmp(g_mods[k]->name, d)) return w64_export(g_mods[k], q + 1);
         return find_native(d, q + 1); }
@@ -151,11 +163,16 @@ int w64_load(const w64_mod *m) {
     }
     /* delay-load imports (data directory 13): resolved now, like normal imports, so the linker's lazy helper is never
        reached. Descriptor = 8 dwords: attributes, dll name, module handle, IAT, name table, bound, unload, time stamp. */
+    /* The old descriptor form (attributes bit 0 clear, still written by GNU ld) holds addresses, not offsets: each one
+       is made an offset from the image's preferred base, and so are the name-table entries. */
+    uint64_t pref = *(uint64_t *)((uint8_t *)nt + 24 + 24);
+    #define DLY_RVA(v) ((uint32_t)((v) >= pref ? (v) - pref : (v) >= (uint64_t)m->base ? (v) - (uint64_t)m->base : (v)))
     for (uint32_t *d = AT(m, dly, uint32_t); dly && d[1]; d += 8) {
-        const char *dll = AT(m, d[1], char); uint64_t *t = AT(m, d[4], uint64_t), *iat = AT(m, d[3], uint64_t);
+        int va = !(d[0] & 1);
+        const char *dll = AT(m, va ? DLY_RVA(d[1]) : d[1], char); uint64_t *t = AT(m, va ? DLY_RVA(d[4]) : d[4], uint64_t), *iat = AT(m, va ? DLY_RVA(d[3]) : d[3], uint64_t);
         const w64_mod *from = 0; for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) from = g_mods[i];
         for (; *t; t++, iat++, n++) {
-            char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (uint32_t)*t + 2, char);
+            char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (va ? DLY_RVA(*t) : (uint32_t)*t) + 2, char);
             void *f = from ? w64_export(from, fn) : find_native(dll, fn);
             if (!f) { char *w; asprintf(&w, "%s!%s", dll, fn); f = missing_stub(w); miss++; if (getenv("W64_MISSING")) fprintf(stderr, "w64: missing %s\n", w); }
             *iat = (uint64_t)f;
@@ -189,8 +206,31 @@ static void w64_thread_notify(uint32_t reason) {
         if (((nt[22 / 4] >> 16) & 0x2000) && m->entry) ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, reason, 0);
     }
 }
-/* A handle to one of our own (native) DLLs is the address of its name; a built module's handle is its base. */
-void *w64_module(const char *name) {
+/* A handle to one of our own (native) DLLs starts with its name (the rest of the runtime reads the handle as the
+   name), and is also a minimal PE image: e_lfanew at 0x3c, NT headers at 0x40 with an empty import and export table.
+   Godot parses the headers of a library it loaded (LoadLibraryA, then the import directory) and read wild memory when
+   the handle was only the name. A built module's handle is its base. */
+#include <pthread.h>
+static void *nat_handle(const char *name) {
+    static struct { const char *n; uint8_t *img; } t[256]; static int nt_; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&mu); void *r = 0;
+    for (int i = 0; i < nt_; i++) if (t[i].n == name) { r = t[i].img; break; }
+    if (!r && nt_ < 256) {
+        uint8_t *m = 0; if (posix_memalign((void **)&m, 4096, 4096) == 0) {
+            memset(m, 0, 4096); snprintf((char *)m, 0x3c, "%s", name); *(uint32_t *)(m + 0x3c) = 0x40;
+            uint8_t *nh = m + 0x40; memcpy(nh, "PE\0\0", 4); *(uint16_t *)(nh + 4) = 0x8664; *(uint16_t *)(nh + 20) = 0xf0; *(uint16_t *)(nh + 22) = 0x2022;
+            uint8_t *oh = nh + 24; *(uint16_t *)oh = 0x20b; *(uint64_t *)(oh + 24) = (uint64_t)m; *(uint32_t *)(oh + 32) = 0x1000; *(uint32_t *)(oh + 36) = 0x200;
+            *(uint32_t *)(oh + 56) = 0x1000; *(uint32_t *)(oh + 60) = 0x200; *(uint32_t *)(oh + 108) = 16;
+            *(uint32_t *)(oh + 112) = 0x240; *(uint32_t *)(oh + 116) = 40;     /* exports: none (a zeroed directory) */
+            *(uint32_t *)(oh + 120) = 0x200; *(uint32_t *)(oh + 124) = 20;     /* imports: the all-zero descriptor that ends the list */
+            t[nt_].n = name; t[nt_].img = m; nt_++; r = m;
+        }
+    }
+    pthread_mutex_unlock(&mu); return r ? r : (void *)name;
+}
+static void *w64_module_(const char *name);
+void *w64_module(const char *name) { void *h = w64_module_(name); for (int i = 0; h && i < g_nmods; i++) if ((void *)g_mods[i]->base == h) return h; return h ? nat_handle(h) : 0; }
+static void *w64_module_(const char *name) {
     for (const char *q = name; *q; q++) if (*q == '\\' || *q == '/') name = q + 1; char b[256]; snprintf(b, sizeof b, "%s%s", name, strchr(name, '.') ? "" : ".dll"); if (b[0] && b[strlen(b) - 1] == '.') b[strlen(b) - 1] = 0;
     static char *missd[64]; static int missn; for (int i = 0; i < missn && i < 64; i++) if (missd[i] && !strcasecmp(missd[i], b)) return 0; /* programs ask for the same absent library thousands of times */
     for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, b)) return (void *)g_mods[i]->base;

@@ -269,3 +269,36 @@ _pe2_missing:                             # returns eax = result, high half = ar
 .endm
 stubs _pe2_native_tab, 16384, _pe2_bridge
 stubs _pe2_missing_tab, 4096, _pe2_missing
+
+# Rewritten code calls this at a DWARF unwinder's entry (pe2mac/rewrite.py unw_hooks): every register and the flags
+# are kept, the guest stack starts above the return address this call pushed.
+.globl _pe2_guestify
+_pe2_guestify:
+    pushfq
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    lea rdi, [rsp + 96]
+    mov rbx, rsp
+    and rsp, -16
+    call _pe2_guestify_c
+    mov rsp, rbx
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    popfq
+    ret

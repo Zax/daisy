@@ -147,7 +147,7 @@ def thunk(reg, size, disp, at, slot, back):
     c += b'\xe9' + struct.pack('<i', back - (at + len(c) + 5))
     return bytes(c)
 
-def build(path, pfx, out, base=None, nogs=False, tables_ok=False):
+def build(path, pfx, out, base=None, nogs=False, tables_ok=False, one_segment=False):
     p = PE64(path)
     if not p.is64 or p.machine != 0x8664: raise SystemExit(f'{path}: not a 64-bit x86 program')
     base = base or p.base; delta = base - p.base; nrel = 0
@@ -187,6 +187,10 @@ def build(path, pfx, out, base=None, nogs=False, tables_ok=False):
         if merged and merged[-1][3] == prot: merged[-1] = (merged[-1][0], merged[-1][1], va + n - merged[-1][1], prot)
         else: merged.append((k, va, n, prot))
     parts = merged
+    if one_segment and len(parts) > 1:
+        # a program with very many libraries (Audacity: 87) needs more than the 255 sections a Mac program may have
+        # (ld asserts "x < 256"), so each library becomes one writable and executable segment
+        parts = [(parts[0][0], parts[0][1], parts[-1][1] + parts[-1][2] - parts[0][1], 'rwx')]
     full = bytes(p.img) + b'\0' * 0x1000 + bytes(tc) + b'\0' * 0x1000
     full += b'\0' * (-len(full) % 0x1000)
     flags = []
@@ -198,8 +202,8 @@ def build(path, pfx, out, base=None, nogs=False, tables_ok=False):
         for k, va, n, prot in parts:
             seg = f'__W{pfx[:8]}{k}'; bin_ = f'{out}.{k}.bin'
             d = full[va:va+n]; open(bin_, 'wb').write(d + b'\0' * (n - len(d)))
-            f.write(f'.section {seg},__w,regular{",pure_instructions" if prot == "rx" else ""}\n.p2align 12\n.globl _{pfx}_{k}\n_{pfx}_{k}:\n.incbin "{bin_}"\n')
-            flags += [f'-Wl,-segaddr,{seg},{base+va:#x}', f'-Wl,-segprot,{seg},{"rwx" if prot == "rx" else prot},{prot}']
+            f.write(f'.section {seg},__w,regular{",pure_instructions" if "x" in prot else ""}\n.p2align 12\n.globl _{pfx}_{k}\n_{pfx}_{k}:\n.incbin "{bin_}"\n')
+            flags += [f'-Wl,-segaddr,{seg},{base+va:#x}', f'-Wl,-segprot,{seg},{"rwx" if "x" in prot else prot},{prot}']
         f.write('.section __DATA,__const\n.p2align 3\n.globl _%s_mod\n_%s_mod:\n.quad %#x, %#x, %#x, %#x\n' % (pfx, pfx, base, p.size, p.entry, base + slot))
         # the DLL name goes in as bytes, never inside quotes: a file name may hold any character, and a quote
         # or newline in it would otherwise become assembler input

@@ -76,6 +76,12 @@ NATIVE(dinput8, DirectInput8Create, 5) {
     *(uint32_t *)P(a[3]) = A32(com_new(g_di_vt, 16));
     return 0;
 }
+/* DirectInput 7 (Cave Story asks it for joysticks): IDirectInputA's eight methods are IDirectInput8A's first eight */
+NATIVE(dinput, DirectInputCreateA, 4) {
+    if (!g_di_vt) g_di_vt = com_vtable("IDirectInput8A", DI_M, 11);
+    *(uint32_t *)P(a[2]) = A32(com_new(g_di_vt, 16));
+    return 0;
+}
 COM(IDirectInput8A, QueryInterface, 3) { return 0x80004002; }
 COM(IDirectInput8A, AddRef, 1) { return ++((uint32_t *)P(a[0]))[1]; }
 COM(IDirectInput8A, Release, 1) { return --((uint32_t *)P(a[0]))[1]; }

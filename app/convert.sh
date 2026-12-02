@@ -277,7 +277,9 @@ if [ -d "$in" ]; then in=$(basename "$in")
      # a folder with a generic name is titled after its program instead (Compil32.exe in "data" becomes Compil32)
      case "$(printf '%s' "$in" | tr 'A-Z' 'a-z')" in data|bin|bin64|bin32|x64|x86|x86_64|win64|win32|binaries|program|programs|app|files|game|release|tmp|'') e0=$(basename "$exe"); in="${e0%.*}";; esac
 else n0=$(basename "$in"); n0="${n0%.*}"; in=$(basename "$(dirname "$in")")
-     case "$1" in *.[eE][xX][eE]) case "$in" in Downloads|Desktop|Documents|bin|x64|x86_64|Win64|Binaries|tmp|'') in="$n0";; esac;; *) in="$n0";; esac
+     # a bare .exe is titled after itself: titled after its folder, every program dropped from one folder became
+     # the same app and overwrote the others ("w32"). Only a generic name (game.exe, launcher.exe) takes the folder's.
+     case "$1" in *.[eE][xX][eE]) case "$(printf '%s' "$n0" | tr 'A-Z' 'a-z')" in game|launcher|start|play|run|main|app|client|program|setup|install|installer) case "$in" in Downloads|Desktop|Documents|bin|x64|x86_64|Win64|Binaries|tmp|'') in="$n0";; esac;; *) in="$n0";; esac;; *) in="$n0";; esac
 fi
 t="${DAISY_TITLE:-$in}"; t=$(printf '%s' "$t" | tr -d '/:'); n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=game
 case "$t" in ''|.|..|-*|*/*) t="$n";; esac   # the folder below is replaced: it must be a plain child of OUT
@@ -301,6 +303,7 @@ MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAIS
        $1 == "@P" { if ($2 != last) { last = $2; if ($2 in name) print "STAGE " name[$2] }
                     print "PROGRESS " int(lo[$2] + (hi[$2] - lo[$2]) * $3); fflush(); next }
        { print > lf; fflush(lf) }'
+    rc=${PIPESTATUS[0]}; [ "$rc" -gt 128 ] && echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
     # the rewritten modules are kept per program (build.py reuses each one whose file and rewriter are unchanged), so
     # converting the same game again after a DAISY update rewrites only what changed; the 12 newest are kept
@@ -315,6 +318,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto --arch "$ARCH" 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'
+    rc=${PIPESTATUS[0]}; [ "$rc" -gt 128 ] && echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"
     x=$(printf '%s' "${exe%.*}" | tr 'A-Z' 'a-z')
     if [ -x "$O32/$x" ]; then
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
@@ -324,7 +328,9 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     rm -rf "$B/o32"
 fi
 cp "$B/build.log" "$K/last-build.log" 2>/dev/null   # kept for a failed conversion
-[ -x "$B/$n.app/Contents/MacOS/$n" ] || { grep -E "error|Undefined|failed" "$B/build.log" | head -8; echo "FAILED: the build did not make an app"; exit 1; }
+# the reason, not just that it failed: Python stops the rewrite with a plain sentence ("... not a 64-bit x86 program"),
+# and ld names its problem without the word "error"
+[ -x "$B/$n.app/Contents/MacOS/$n" ] || { { grep -E "error|Undefined|failed|cannot|not a |ld: |Error|refused|stopped by signal" "$B/build.log" || grep -v "^@P" "$B/build.log" | tail -3; } | head -8; echo "FAILED: the build did not make an app"; exit 1; }
 # Graphics: the app gets the shader tool (Contents/Helpers) and a learn folder beside it. A Direct3D 9 shader the game
 # uses for the first time is recorded there, rewritten to Metal source by the tool and compiled by the system, so no
 # Metal compiler is needed and nothing has to be learned ahead of time.

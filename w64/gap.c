@@ -11,7 +11,11 @@
 #include <sys/sysctl.h>
 #define K(n, r, ...) W64(KERNEL32, n, r, __VA_ARGS__)
 #define H WINAPI64
+#ifdef DAISY_W32
+static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x34) = e; }   /* a 32-bit program's TEB keeps it at 0x34 */
+#else
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
+#endif
 void *w64_native_fn(const char *, const char *); void w64_tend(uint32_t); uint64_t w64_thread(void *, void *, uint32_t *, uint64_t); uint32_t w64_wait1(void *, uint32_t);
 #define FAIL(D, n, e) W64(D, n, uint64_t, void) { err(e); return 0; }
 #define RET(D, n, v) W64(D, n, uint64_t, void) { return v; }
@@ -140,8 +144,10 @@ W64(msvcrt, _mbspbrk, char *, const char *s, const char *a) { return strpbrk(s, 
 /* ---- symbols and crash dumps: none on this Mac */
 #define DBH(n) FAIL(dbghelp, n, 50)
 DBH(SymGetModuleInfoW64) DBH(SymGetModuleInfo64) DBH(SymGetOptions) DBH(SymSetSearchPathW) DBH(SymCleanup) DBH(SymUnloadModule64) DBH(SymLoadModuleExW) DBH(MiniDumpWriteDump)
+#ifndef DAISY_W32   /* walks 64-bit interface tables */
 static H uint32_t qisearch(void *o, const int *t, const uint32_t *iid, void **out) { *out = 0; for (; ; t += 4) { const uint32_t *g; memcpy(&g, t, 8); if (!g) return 0x80004002u; if (!memcmp(g, iid, 16)) { *out = (char *)o + t[2]; void **vt = *(void ***)*out; ((H uint32_t (*)(void *))vt[1])(*out); return 0; } } }
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_qis = {"shlwapi.dll", "#219", (void *)qisearch}; __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_qis2 = {"shlwapi.dll", "QISearch", (void *)qisearch};
+#endif
 W64(d3d12, D3D12SerializeRootSignature, uint32_t, void *a, uint32_t v, void **o, void **e) { *o = 0; return 0x80004001u; }
 
 /* the program sees one process: itself */
@@ -212,3 +218,66 @@ W64(HID, HidD_GetManufacturerString, int, void *h, void *b, uint32_t n) { err(6)
 W64(HID, HidD_GetProductString, int, void *h, void *b, uint32_t n) { err(6); return 0; }
 W64(HID, HidP_GetCaps, uint32_t, void *p, void *c) { return 0xC0110001u; }   /* HIDP_STATUS_INVALID_PREPARSED_DATA */
 W64(HID, HidP_GetValueCaps, uint32_t, int t, void *c, uint16_t *n, void *p) { if (n) *n = 0; return 0xC0110001u; }
+
+/* ---- 12-01 corpus gaps: each one stopped a program at its first call (MPC-HC, WinMerge, Godot, Luanti, Audacity) */
+#include <malloc/malloc.h>
+K(LocalReAlloc, void *, void *p, uint64_t n, uint32_t f) {
+    if (f & 0x80) return p;                                   /* LMEM_MODIFY: flags only */
+    uint64_t old = p ? malloc_size(p) : 0; void *q = realloc(p, n ? n : 1);
+    if (q && (f & 0x40) && n > old) memset((uint8_t *)q + old, 0, n - old); return q;
+}
+K(LocalSize, uint64_t, void *p) { return p ? malloc_size(p) : 0; }
+K(SetConsoleCP, int, uint32_t c) { return 1; }
+K(SetProcessDEPPolicy, int, uint32_t f) { return 1; }
+/* power requests keep a PC awake while a video plays; the Mac decides that itself */
+K(PowerCreateRequest, void *, void *ctx) { return calloc(1, 8); }
+K(PowerSetRequest, int, void *h, int t) { return 1; }
+K(PowerClearRequest, int, void *h, int t) { return 1; }
+/* thread-pool waits: a callback when a handle is signalled or the wait times out */
+typedef struct { void *f, *a, *h; uint32_t ms; volatile int gen, busy; } tpwait;
+static H uint32_t tpwr(void *p) {
+    tpwait *w = p; int g = w->gen; uint32_t r = w64_wait1(w->h, w->ms);
+    if (g == w->gen && w->f) { H void (*cb)(void *, void *, void *, uint32_t) = w->f; GCALL(void, cb, 4, (void *)0, w->a, (void *)w, r == 0 ? 0u : 0x102u); };   /* WAIT_OBJECT_0 or WAIT_TIMEOUT */
+    w->busy = 0; return 0;
+}
+K(CreateThreadpoolWait, void *, void *f, void *a, void *e) { tpwait *w = calloc(1, sizeof *w); w->f = f; w->a = a; return w; }
+K(SetThreadpoolWait, void, tpwait *w, void *h, const int64_t *due) {
+    if (!w) return; w->gen++; if (!h) return;
+    w->h = h; w->ms = 0xffffffffu;
+    if (due) { int64_t v = *due; w->ms = v < 0 ? (uint32_t)(-v / 10000) : 0; }   /* relative (negative, 100 ns) or "now" */
+    w->busy = 1; w64_thread((void *)tpwr, w, 0, 0);
+}
+K(WaitForThreadpoolWaitCallbacks, void, tpwait *w, int cancel) { if (!w) return; if (cancel) w->gen++; for (int i = 0; i < 2000 && w->busy && !cancel; i++) usleep(1000); }
+K(CloseThreadpoolWait, void, tpwait *w) { if (w) w->gen++; }   /* a waiter still parked keeps reading it: not freed */
+W64(msvcrt, _setmaxstdio, int, int n) { return n; }
+W64(msvcrt, _getmaxstdio, int, void) { return 8192; }
+W64(SHCORE, SetProcessDpiAwareness, uint32_t, int v) { return 0; }
+W64(SHCORE, GetDpiForMonitor, uint32_t, void *m, int t, uint32_t *x, uint32_t *y) { if (x) *x = 96; if (y) *y = 96; return 0; }
+W64(SHCORE, GetProcessDpiAwareness, uint32_t, void *p, int *v) { if (v) *v = 1; return 0; }
+W64(SHELL32, SetCurrentProcessExplicitAppUserModelID, uint32_t, const uint16_t *id) { return 0; }
+W64(SHELL32, SHGetPropertyStoreForWindow, uint32_t, void *w, const void *iid, void **o) { if (o) *o = 0; return 0x80004001u; }
+W64(SHLWAPI, SHStrDupW, uint32_t, const uint16_t *s, uint16_t **o) {
+    if (!o) return 0x80070057u; size_t n = 0; if (s) while (s[n]) n++;
+    *o = malloc(2 * (n + 1)); if (!*o) return 0x8007000eu; if (s) memcpy(*o, s, 2 * n); (*o)[n] = 0; return 0;
+}
+W64(SHLWAPI, PathAppendA, int, char *p, const char *m) {
+    if (!p || !m) return 0; while (*m == '\\' || *m == '/') m++; size_t n = strlen(p);
+    if (n && p[n - 1] != '\\' && *m) p[n++] = '\\'; snprintf(p + n, 260 > n ? 260 - n : 0, "%s", m); return 1;
+}
+W64(uiautomationcore, UiaLookupId, int, int type, const void *guid) { return 0; }
+W64(user32, SetWindowsHookExA, void *, int i, void *f, void *m, uint32_t t) { return (void *)1; }
+W64(user32, GetThreadDpiAwarenessContext, void *, void) { return (void *)(intptr_t)-4; }   /* PER_MONITOR_AWARE_V2 */
+W64(user32, IsValidDpiAwarenessContext, int, void *c) { return 1; }
+W64(user32, AreDpiAwarenessContextsEqual, int, void *a, void *b) { return a == b; }
+W64(kernel32, SetThreadLocale, int, uint32_t l) { return 1; }   /* one locale (English, US): GetThreadLocale stays 0x409 */
+W64(user32, GetAwarenessFromDpiAwarenessContext, int, void *c) { return 2; }
+/* OLE automation error objects (#200 GetErrorInfo, #201 SetErrorInfo): none is ever pending */
+W64(oleaut32, GetErrorInfo, uint32_t, uint32_t r, void **o) { if (o) *o = 0; return 1; }
+W64(oleaut32, SetErrorInfo, uint32_t, uint32_t r, void *e) { return 0; }
+__attribute__((used, section("__DATA,w64nat"))) static const w64_native ro_oa200 = {"oleaut32.dll", "#200", (void *)w_oleaut32_GetErrorInfo};
+__attribute__((used, section("__DATA,w64nat"))) static const w64_native ro_oa201 = {"oleaut32.dll", "#201", (void *)w_oleaut32_SetErrorInfo};
+/* No type libraries ship with DAISY: TYPE_E_CANTLOADLIBRARY, the answer Windows gives for a missing one (#161 LoadTypeLib) */
+W64(oleaut32, LoadTypeLib, uint32_t, const uint16_t *f, void **o) { if (o) *o = 0; return 0x80029C4Au; }
+__attribute__((used, section("__DATA,w64nat"))) static const w64_native ro_oa161 = {"oleaut32.dll", "#161", (void *)w_oleaut32_LoadTypeLib};
+/* COM calls never cross apartments here, so there is no message filter to keep */
+W64(ole32, CoRegisterMessageFilter, uint32_t, void *n, void **o) { if (o) *o = 0; return 0; }

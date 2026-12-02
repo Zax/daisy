@@ -21,12 +21,19 @@ What cannot be lifted is not guessed at: an instruction this file does not know 
 stops the program and names it, and the lift reports every such mnemonic with its count.
 """
 import os
-import struct
+import bisect, re, struct
 import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pe2mac.rewrite import PE, Rewriter, Slim, flow_mn, JCC, LOOPS, UNSUPPORTED  # noqa: E402
+from pe2mac.rewrite import flow_mn as _flow_mn  # noqa: E402
+
+
+def flow_mn(m):
+    # 'notrack jmp/call' (CET: MSVC's switch jumps carry it, 354 in curl.exe) is the plain branch; the arm64 lifter
+    # left every one of them unlifted, so the first switch statement ended the program
+    return _flow_mn(m[8:] if m.startswith('notrack ') else m)
 import capstone  # noqa: E402
 from capstone import x86_const as X  # noqa: E402
 
@@ -168,12 +175,19 @@ class Lifter:
             parts.append(hx(m.disp) if self.bits == 32 else hx64(m.disp))
         seg = m.segment
         if not lea and seg == (X.X86_REG_FS if self.bits == 32 else X.X86_REG_GS):
-            parts.append('c->fsbase')
+            segbase = 'c->fsbase'
         elif not lea and seg in (X.X86_REG_FS, X.X86_REG_GS):
             raise Unlifted(f'{self.reg(seg)}: segment')
+        else:
+            segbase = None
         s = ' + '.join(parts)
         if self.bits == 64 and insn.prefix[3] == 0x67:
-            return f'(uint64_t)(uint32_t)({s})'          # 32-bit addressing in 64-bit code
+            # 32-bit addressing in 64-bit code: the OFFSET wraps at 4 GB, the segment base is then added in full.
+            # Truncating the sum instead turned winpthread's `mov rax, gs:[eax]` (eax = 0x30, the TEB's self pointer)
+            # into a read of the TEB address's low half (Chocolate Doom on arm64 died there with no message).
+            s = f'(uint64_t)(uint32_t)({s})'
+            return f'({s} + {segbase})' if segbase else s
+        if segbase: s += ' + ' + segbase
         return f'({self.A})({s})'
 
     def areg(self, name):
@@ -1200,6 +1214,146 @@ class Lifter:
     def i_pextrw(self, i, o):
         return [self.wr(o[0], f'{self.xr(o[1])}.w[{o[2].imm & 7}]')]
 
+    # ---------- SSE3, SSSE3, SSE4.1 (and crc32/pcmpgtq of SSE4.2): the x86-64-v2 baseline Rosetta offers. Programs built
+    # for it use these without asking cpuid (Chocolate Doom stopped at movddup), so a64_cpuid advertises what is here.
+    def xn(self, k):
+        """an SSE register named by number (an implicit operand: xmm0 of blendv)"""
+        return f'a64x{k}' if f'xmm{k}' in self.xloc else f'c->x[{k}]'
+    def xop(self, o, size, body, init='{d}'):
+        """d_ starts as init, body fills it from {d} (dst) and {s} (src); dst = d_"""
+        pre, s = self.xsrc(o[1], size); d = self.xr(o[0])
+        sub = lambda t: t.replace('{d}', d).replace('{s}', s)   # not str.format: the bodies hold C braces
+        return ['{'] + pre + [f'xmm_t d_ = {sub(init)}; ' + sub(body) + f' {d} = d_; }}']
+    def i_movddup(self, i, o): return self.xop(o, 8, 'd_.q[1] = d_.q[0];', '{s}')
+    def i_movsldup(self, i, o): return self.xop(o, 16, 'd_.d[1] = d_.d[0]; d_.d[3] = d_.d[2];', '{s}')
+    def i_movshdup(self, i, o): return self.xop(o, 16, 'd_.d[0] = d_.d[1]; d_.d[2] = d_.d[3];', '{s}')
+    # every float result goes through sse_fix/sse_fixf: x86's NaN rules (first operand's NaN, negative default NaN)
+    @staticmethod
+    def fx(f, a, op, b): return f"{'sse_fixf' if f == 'f' else 'sse_fix'}({a} {op} {b}, {a}, {b})"
+    def horiz(self, o, f, op):
+        n = 4 if f == 'f' else 2; h = n // 2
+        return self.xop(o, 16, ' '.join(f'd_.{f}[{j}] = {self.fx(f, f"{{d}}.{f}[{2 * j}]", op, f"{{d}}.{f}[{2 * j + 1}]")};' for j in range(h)) + ' ' +
+                        ' '.join(f'd_.{f}[{h + j}] = {self.fx(f, f"{{s}}.{f}[{2 * j}]", op, f"{{s}}.{f}[{2 * j + 1}]")};' for j in range(h)))
+    def i_haddps(self, i, o): return self.horiz(o, 'f', '+')
+    def i_hsubps(self, i, o): return self.horiz(o, 'f', '-')
+    def i_haddpd(self, i, o): return self.horiz(o, 'g', '+')
+    def i_hsubpd(self, i, o): return self.horiz(o, 'g', '-')
+    def addsub(self, o, f, n):
+        return self.xop(o, 16, ' '.join(f'd_.{f}[{j}] = {self.fx(f, f"{{d}}.{f}[{j}]", "-" if j % 2 == 0 else "+", f"{{s}}.{f}[{j}]")};' for j in range(n)))
+    def i_addsubps(self, i, o): return self.addsub(o, 'f', 4)
+    def i_addsubpd(self, i, o): return self.addsub(o, 'g', 2)
+    # SSSE3
+    def i_pshufb(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 16; k++) d_.b[k] = ({s}.b[k] & 0x80) ? 0 : {d}.b[{s}.b[k] & 15];')
+    def i_palignr(self, i, o):
+        n = o[2].imm & 0xff
+        return self.xop(o, 16, f'uint8_t t_[32]; memcpy(t_, &{{s}}, 16); memcpy(t_ + 16, &{{d}}, 16); for (int k = 0; k < 16; k++) d_.b[k] = k + {n} < 32 ? t_[k + {n}] : 0;')
+    def i_pmaddubsw(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 8; k++) d_.sw[k] = sat_s16((int){d}.b[2 * k] * {s}.sb[2 * k] + (int){d}.b[2 * k + 1] * {s}.sb[2 * k + 1]);')
+    def i_pmulhrsw(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 8; k++) d_.sw[k] = (int16_t)(((((int32_t){d}.sw[k] * {s}.sw[k]) >> 14) + 1) >> 1);')
+    def hpair(self, o, fld, n, op, sat=''):
+        h = n // 2
+        return self.xop(o, 16, f'for (int k = 0; k < {h}; k++) {{ d_.{fld}[k] = {sat}((int64_t){{d}}.{fld}[2 * k] {op} {{d}}.{fld}[2 * k + 1]); d_.{fld}[{h} + k] = {sat}((int64_t){{s}}.{fld}[2 * k] {op} {{s}}.{fld}[2 * k + 1]); }}')
+    def i_phaddw(self, i, o): return self.hpair(o, 'sw', 8, '+')
+    def i_phaddd(self, i, o): return self.hpair(o, 'sd', 4, '+')
+    def i_phaddsw(self, i, o): return self.hpair(o, 'sw', 8, '+', 'sat_s16')
+    def i_phsubw(self, i, o): return self.hpair(o, 'sw', 8, '-')
+    def i_phsubd(self, i, o): return self.hpair(o, 'sd', 4, '-')
+    def i_phsubsw(self, i, o): return self.hpair(o, 'sw', 8, '-', 'sat_s16')
+    def i_pabsb(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 16; k++) d_.b[k] = (uint8_t)({s}.sb[k] < 0 ? -{s}.sb[k] : {s}.sb[k]);')
+    def i_pabsw(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 8; k++) d_.w[k] = (uint16_t)({s}.sw[k] < 0 ? -{s}.sw[k] : {s}.sw[k]);')
+    def i_pabsd(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 4; k++) d_.d[k] = {s}.sd[k] < 0 ? 0u - {s}.d[k] : {s}.d[k];')
+    def psign(self, o, f, n): return self.xop(o, 16, f'for (int k = 0; k < {n}; k++) d_.{f}[k] = {{s}}.{f}[k] < 0 ? -{{d}}.{f}[k] : {{s}}.{f}[k] ? {{d}}.{f}[k] : 0;')
+    def i_psignb(self, i, o): return self.psign(o, 'sb', 16)
+    def i_psignw(self, i, o): return self.psign(o, 'sw', 8)
+    def i_psignd(self, i, o): return self.psign(o, 'sd', 4)
+    # SSE4.1
+    def i_pmaxsb(self, i, o): return self.xbin(o, ('sb', 16), '{d} > {s} ? {d} : {s}')
+    def i_pmaxsd(self, i, o): return self.xbin(o, ('sd', 4), '{d} > {s} ? {d} : {s}')
+    def i_pmaxuw(self, i, o): return self.xbin(o, ('w', 8), '{d} > {s} ? {d} : {s}')
+    def i_pmaxud(self, i, o): return self.xbin(o, ('d', 4), '{d} > {s} ? {d} : {s}')
+    def i_pminsb(self, i, o): return self.xbin(o, ('sb', 16), '{d} < {s} ? {d} : {s}')
+    def i_pminsd(self, i, o): return self.xbin(o, ('sd', 4), '{d} < {s} ? {d} : {s}')
+    def i_pminuw(self, i, o): return self.xbin(o, ('w', 8), '{d} < {s} ? {d} : {s}')
+    def i_pminud(self, i, o): return self.xbin(o, ('d', 4), '{d} < {s} ? {d} : {s}')
+    def i_pcmpeqq(self, i, o): return self.xbin(o, ('q', 2), '{d} == {s} ? ~0ull : 0')
+    def i_pcmpgtq(self, i, o): return self.xbin(o, ('sq', 2), '{d} > {s} ? -1ll : 0')
+    def i_pmuldq(self, i, o): return self.xop(o, 16, 'd_.sq[0] = (int64_t){d}.sd[0] * {s}.sd[0]; d_.sq[1] = (int64_t){d}.sd[2] * {s}.sd[2];')
+    def i_packusdw(self, i, o): return self.pack(o, 'sd', 4, 'w', 'sat_u16')
+    def pmov(self, o, sf, df, n):
+        # the source is the low n lanes: 16 / size-ratio bytes from memory
+        size = n * {'b': 1, 'sb': 1, 'w': 2, 'sw': 2, 'd': 4, 'sd': 4}[sf]
+        return self.xop(o, size, f'for (int k = 0; k < {n}; k++) d_.{df}[k] = {{s}}.{sf}[k];', '(xmm_t){0}')
+    def i_pmovsxbw(self, i, o): return self.pmov(o, 'sb', 'sw', 8)
+    def i_pmovsxbd(self, i, o): return self.pmov(o, 'sb', 'sd', 4)
+    def i_pmovsxbq(self, i, o): return self.pmov(o, 'sb', 'sq', 2)
+    def i_pmovsxwd(self, i, o): return self.pmov(o, 'sw', 'sd', 4)
+    def i_pmovsxwq(self, i, o): return self.pmov(o, 'sw', 'sq', 2)
+    def i_pmovsxdq(self, i, o): return self.pmov(o, 'sd', 'sq', 2)
+    def i_pmovzxbw(self, i, o): return self.pmov(o, 'b', 'w', 8)
+    def i_pmovzxbd(self, i, o): return self.pmov(o, 'b', 'd', 4)
+    def i_pmovzxbq(self, i, o): return self.pmov(o, 'b', 'q', 2)
+    def i_pmovzxwd(self, i, o): return self.pmov(o, 'w', 'd', 4)
+    def i_pmovzxwq(self, i, o): return self.pmov(o, 'w', 'q', 2)
+    def i_pmovzxdq(self, i, o): return self.pmov(o, 'd', 'q', 2)
+    def i_pblendw(self, i, o):
+        k = o[2].imm & 0xff
+        return self.xop(o, 16, ' '.join(f'd_.w[{j}] = {{s}}.w[{j}];' for j in range(8) if k >> j & 1))
+    def i_blendps(self, i, o):
+        k = o[2].imm & 0xf
+        return self.xop(o, 16, ' '.join(f'd_.d[{j}] = {{s}}.d[{j}];' for j in range(4) if k >> j & 1))
+    def i_blendpd(self, i, o):
+        k = o[2].imm & 3
+        return self.xop(o, 16, ' '.join(f'd_.q[{j}] = {{s}}.q[{j}];' for j in range(2) if k >> j & 1))
+    def blendv(self, o, f, n, top):
+        m = self.xn(0)   # the mask is xmm0, whether or not the disassembler lists it
+        return self.xop(o, 16, f'for (int k = 0; k < {n}; k++) if ({m}.{f}[k] >> {top}) d_.{f}[k] = {{s}}.{f}[k];')
+    def i_pblendvb(self, i, o): return self.blendv(o, 'b', 16, 7)
+    def i_blendvps(self, i, o): return self.blendv(o, 'd', 4, 31)
+    def i_blendvpd(self, i, o): return self.blendv(o, 'q', 2, 63)
+    def i_pinsrb(self, i, o): return [f'{self.xr(o[0])}.b[{o[2].imm & 15}] = (uint8_t){self.rd(o[1], 1)};']
+    def i_pinsrd(self, i, o): return [f'{self.xr(o[0])}.d[{o[2].imm & 3}] = (uint32_t){self.rd(o[1], 4)};']
+    def i_pinsrq(self, i, o): return [f'{self.xr(o[0])}.q[{o[2].imm & 1}] = (uint64_t){self.rd(o[1], 8)};']
+    def i_pextrb(self, i, o): return [self.wr(o[0], f'{self.xr(o[1])}.b[{o[2].imm & 15}]')]
+    def i_pextrd(self, i, o): return [self.wr(o[0], f'{self.xr(o[1])}.d[{o[2].imm & 3}]')]
+    def i_pextrq(self, i, o): return [self.wr(o[0], f'{self.xr(o[1])}.q[{o[2].imm & 1}]')]
+    def i_extractps(self, i, o): return [self.wr(o[0], f'{self.xr(o[1])}.d[{o[2].imm & 3}]')]
+    def i_insertps(self, i, o):
+        k = o[2].imm & 0xff; d = self.xr(o[0])
+        src = f'{self.xr(o[1])}.d[{k >> 6 & 3}]' if o[1].type == X.X86_OP_REG else f'LD32(M, {self.ea(o[1])})'
+        zero = ' '.join(f'{d}.d[{j}] = 0;' for j in range(4) if k >> j & 1)
+        return [f'{{ uint32_t v_ = {src}; {d}.d[{k >> 4 & 3}] = v_; {zero} }}']
+    def i_ptest(self, i, o):
+        pre, s = self.xsrc(o[1]); d = self.xr(o[0])
+        return ['{'] + pre + [f'uint64_t z_ = ({d}.q[0] & {s}.q[0]) | ({d}.q[1] & {s}.q[1]), c_ = (~{d}.q[0] & {s}.q[0]) | (~{d}.q[1] & {s}.q[1]);',
+                              self.raw('(z_ ? 0 : FL_ZF) | (c_ ? 0 : FL_CF)'), '}']
+    def i_movntdqa(self, i, o): return self.i_movdqa(i, o)
+    def rnd(self, o, f, n, size, keep):
+        k = o[2].imm & 0xff
+        init = '{d}' if keep else '{s}'
+        return self.xop(o, size, f'for (int k = 0; k < {n}; k++) d_.{f}[k] = sse_round({{s}}.{f}[k], {k}, c->mxcsr);', init)
+    def i_roundps(self, i, o): return self.rnd(o, 'f', 4, 16, False)
+    def i_roundpd(self, i, o): return self.rnd(o, 'g', 2, 16, False)
+    def i_roundss(self, i, o): return self.rnd(o, 'f', 1, 4, True)
+    def i_roundsd(self, i, o): return self.rnd(o, 'g', 1, 8, True)
+    def i_phminposuw(self, i, o):
+        return self.xop(o, 16, 'int m_ = 0; for (int k = 1; k < 8; k++) if ({s}.w[k] < {s}.w[m_]) m_ = k; d_.w[0] = {s}.w[m_]; d_.w[1] = (uint16_t)m_;', '(xmm_t){0}')
+    def i_mpsadbw(self, i, o):
+        k = o[2].imm & 7; a, b = (k >> 2) * 4, (k & 3) * 4
+        return self.xop(o, 16, f'for (int j = 0; j < 8; j++) {{ int t_ = 0; for (int m = 0; m < 4; m++) {{ int x_ = {{d}}.b[{a} + j + m] - {{s}}.b[{b} + m]; t_ += x_ < 0 ? -x_ : x_; }} d_.w[j] = (uint16_t)t_; }}', '(xmm_t){0}')
+    def dp(self, o, f, n):
+        # the manual's order: each selected product (unselected = +0), then (p0 + p1) + (p2 + p3), each step with x86 NaN rules
+        k = o[2].imm & 0xff; T = 'float' if f == 'f' else 'double'
+        p = ' '.join(f'{T} p{j}_ = ({k} >> {4 + j} & 1) ? {self.fx(f, f"{{d}}.{f}[{j}]", "*", f"{{s}}.{f}[{j}]")} : 0;' for j in range(n))
+        t = self.fx(f, 'p0_', '+', 'p1_') if n == 2 else self.fx(f, f'({self.fx(f, "p0_", "+", "p1_")})', '+', f'({self.fx(f, "p2_", "+", "p3_")})')
+        if n == 4: t = f'{T} a_ = {self.fx(f, "p0_", "+", "p1_")}, b_ = {self.fx(f, "p2_", "+", "p3_")}; {T} t_ = {self.fx(f, "a_", "+", "b_")};'
+        else: t = f'{T} t_ = {t};'
+        return self.xop(o, 16, p + ' ' + t + f' for (int j = 0; j < {n}; j++) d_.{f}[j] = ({k} >> j & 1) ? t_ : 0;', '(xmm_t){0}')
+    def i_dpps(self, i, o): return self.dp(o, 'f', 4)
+    def i_dppd(self, i, o): return self.dp(o, 'g', 2)
+    # SSE4.2 crc32 (Castagnoli, as the instruction computes it)
+    def i_crc32(self, i, o):
+        n = o[1].size; fn = {1: 'b', 2: 'h', 4: 'w', 8: 'd'}[n]
+        return [self.wr(o[0], f'__builtin_arm_crc32c{fn}((uint32_t){self.rd(o[0], 4)}, {self.rd(o[1], n)})')]
+
     # ---------- emission ----------
 
     # ---------- output ----------
@@ -1212,7 +1366,10 @@ class Lifter:
         gen = '/* generated by pe2mac/lift_a64.py - do not edit */\n'
         g64 = '#define GUEST64 1\n' if self.bits == 64 else ''
         # lifted 64-bit code sits in a section of its own, so the fault handler can tell a fault in it from one in ours
-        sect = '#pragma clang section text="__TEXT,__a64lift"\n' if self.bits == 64 else ''
+        # lifted code goes in the ordinary __text: past 128 MB of it (ImageMagick) a direct branch is out of reach,
+        # and the linker places its branch islands only there. tools/daisy64.py links it between two markers
+        # (a64lift_begin/end), which is how the runtime tells lifted code from its own.
+        sect = ''
         with open(os.path.join(outdir, f'{prefix}.h'), 'w') as f:
             f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n')
             for r in order:
@@ -1364,6 +1521,31 @@ class Lifter:
         return '\n'.join(out) + '\n'
 
 
+class Slim64:
+    """One decoded instruction as the 64-bit lifter keeps it: 1 KB each made ffmpeg.exe (13 million instructions)
+    need 13 GB. Only the fields read all the time are kept; the bytes are read back from the image and anything else
+    (operands, op_str, ...) decodes them again when asked."""
+    __slots__ = ('address', 'size', 'mnemonic', '_pre', '_d')
+    _last = (None, None)
+
+    def __init__(self, insn, d):
+        self.address, self.size, self.mnemonic, self._d = insn.address, insn.size, sys.intern(insn.mnemonic), d
+        p = insn.prefix; self._pre = p[0] | p[1] << 8 | p[2] << 16 | p[3] << 24
+
+    @property
+    def prefix(self): p = self._pre; return [p & 255, p >> 8 & 255, p >> 16 & 255, p >> 24 & 255]
+
+    @property
+    def bytes(self):
+        r = self.address - self._d.pe.base; return bytes(self._d.pe.img[r:r + self.size])
+
+    def __getattr__(self, name):
+        key, full = Slim64._last
+        if key is not self:
+            full = next(self._d.cs.disasm(self.bytes, self.address, 1)); Slim64._last = (self, full)
+        return getattr(full, name)
+
+
 class Disc64:
     """Code discovery for a 64-bit PE: the function table (.pdata) gives every function that has unwind data, and its
     whole range is decoded (switch case blocks included, which no recursive descent reaches); the entry point, the
@@ -1376,6 +1558,7 @@ class Disc64:
         if not pe.is64:
             raise SystemExit(f'{path}: not a 64-bit program')
         if base and base != pe.base:
+            self.guess_relocs = True   # only the arm64 build moves a module that has none (see rebase)
             self.rebase(base)
         self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
         self.cs.detail = True
@@ -1388,9 +1571,38 @@ class Disc64:
         addresses, and the image written for the runtime is this relocated one)"""
         pe = self.pe
         r, n = pe.dirs[5]
-        if not n:
-            raise SystemExit(f'{pe.path}: no relocations, cannot move it to {base:#x}')
         delta, end = base - pe.base, r + n
+        if not n:
+            # a program built without relocations (older MinGW-w64: base 0x400000, relocations stripped). Apple silicon
+            # reserves the first 4 GB of every process, so it cannot stay at its own address. Its code is
+            # position-independent (RIP-relative; measured on Rocks'n'Diamonds: no absolute image address in any code
+            # operand), so what pins it is the 64-bit pointers in its data: every aligned quadword outside the code
+            # that holds an address inside the image is one of those (vtables, pointer tables, the TLS and load
+            # config directories), and is moved as a relocation would move it.
+            if not getattr(self, 'guess_relocs', False):
+                raise SystemExit(f'{pe.path}: no relocations, cannot move it to {base:#x}')
+            lo, hi, k = pe.base, pe.base + pe.size, 0
+            # the loader's own tables hold offsets, not addresses, and an offset past 4 MB looks like one: the
+            # import descriptors, name and address tables (Rocks'n'Diamonds: an import table offset was "moved" and the
+            # loader read 400 MB past the image), exports, resources, unwind entries, debug and delay-load data
+            skip = [(dv, dv + ds) for d, (dv, ds) in enumerate(pe.dirs[:14]) if dv and ds and d in (0, 1, 2, 3, 6, 12, 13)]
+            iv = pe.dirs[1][0]
+            while iv and iv + 20 <= pe.size and struct.unpack_from('<I', pe.img, iv + 12)[0]:
+                for t in struct.unpack_from('<IIIII', pe.img, iv)[0::4]:
+                    e = t
+                    while t and e + 8 <= pe.size and struct.unpack_from('<Q', pe.img, e)[0]: e += 8
+                    if t: skip.append((t, e + 8))
+                iv += 20
+            def skipped(a): return any(s0 <= a < s1 for s0, s1 in skip)
+            for _, va, sz, _, _, ch in pe.secs:
+                if ch & 0x20000000: continue
+                for a in range(va, min(va + sz, pe.size) - 7, 8):
+                    v = struct.unpack_from('<Q', pe.img, a)[0]
+                    if lo + 0x1000 <= v < hi and skipped(a): continue
+                    if lo + 0x1000 <= v < hi: struct.pack_into('<Q', pe.img, a, v + delta); k += 1
+            print(f'{os.path.basename(pe.path)}: no relocations; moved {k} pointers in its data to {base:#x}')
+            pe.base = base
+            return
         while r < end:
             pg, sz = struct.unpack_from('<II', pe.img, r)
             if sz < 8: break
@@ -1423,7 +1635,7 @@ class Disc64:
                 except StopIteration:
                     self.problems['undecodable'].append(rva)
                     break
-                self.insns[rva] = Slim(i, self.cs)
+                self.insns[rva] = Slim64(i, self)
                 m = flow_mn(i.mnemonic)
                 if m in JCC or m in LOOPS or m in ('jmp', 'call', 'jrcxz', 'jecxz'):
                     op = i.operands[0]
@@ -1465,6 +1677,61 @@ class Disc64:
             out += [x for x in (filt, jump) if x > 1 and self.in_code(x)]
         return out
 
+    def cxx_targets(self, begin, end, unwind):
+        """catch continuations in __CxxFrameHandler4's compressed tables (the layout of vcruntime's ehdata4)"""
+        img = self.pe.img; L = len(img)
+        if unwind & 1 or unwind + 4 > L: return []
+        flags, ncodes = img[unwind] >> 3, img[unwind + 2]
+        if not flags & 3 or flags & 4: return []
+        h = unwind + 4 + 2 * ((ncodes + 1) & ~1) + 4
+        if h + 4 > L: return []
+        fi = struct.unpack_from('<I', img, h)[0]
+        if not 0 < fi < L - 16: return []
+        if struct.unpack_from('<I', img, fi)[0] in (0x19930520, 0x19930521, 0x19930522): return []   # FH3: funclet returns it
+        neg = (1, 2, 1, 3, 1, 2, 1, 4, 1, 2, 1, 3, 1, 2, 1, 5)
+        def uns(p):
+            n = neg[img[p] & 15]; v = struct.unpack_from('<I', img, p + n - 4)[0]   # the 4 bytes that end the field
+            return v >> (32 - 7 * n if n < 5 else 0), p + n
+        def sint(p): return struct.unpack_from('<i', img, p)[0], p + 4
+        out = []
+        try:
+            hd = img[fi]; p = fi + 1
+            if hd & 0x80 or not hd & 0x18: return []
+            if hd & 4: _, p = uns(p)
+            um, tb = 0, 0
+            if hd & 8: um, p = sint(p)
+            if hd & 0x10: tb, p = sint(p)
+            if 0 < um < L:
+                # the unwind map: each destructor action is a funclet the runtime calls while unwinding
+                nu, q = uns(um)
+                for _ in range(nu if 0 < nu <= 4096 else 0):
+                    ty, q = uns(q); ty &= 3
+                    if ty:
+                        c, q = sint(q)
+                        if self.in_code(c): out.append(c)
+                        if ty != 3: _, q = uns(q)
+            if not 0 < tb < L: return out
+            nt, p = uns(tb)
+            if not 0 < nt <= 256: return out
+            for _ in range(nt):
+                _, p = uns(p); _, p = uns(p); _, p = uns(p); ha, p = sint(p)
+                if not 0 < ha < L: return out
+                nh, q = uns(ha)
+                if not 0 < nh <= 64: return out
+                for _ in range(nh):
+                    th = img[q]; q += 1
+                    if th & 1: _, q = uns(q)
+                    if th & 2: _, q = sint(q)
+                    if th & 4: _, q = uns(q)
+                    _, q = sint(q)
+                    for _ in range((th >> 4) & 3):
+                        if th & 8: c, q = sint(q)
+                        else: c, q = uns(q); c += begin
+                        if begin <= c < end + 0x10000 and self.in_code(c): out.append(c)
+        except (struct.error, IndexError):
+            return out
+        return out
+
     def discover(self):
         pe = self.pe
         seeds = [pe.entry]
@@ -1497,8 +1764,124 @@ class Disc64:
                 self.entries.add(t); self.decode(t)
         for s in seeds:
             self.decode(s)
+        # C++ catch blocks: where the program continues after a catch is reached only through the exception data
+        # (__CxxFrameHandler4 keeps it in the handler map; __CxxFrameHandler3's catch funclet returns it with
+        # lea rax, [rip + X]; ret), so each continuation is an entry (supertux.exe jumped to one that was never lifted)
+        for _ in range(2):
+            new = set()
+            for b, e, u in ([struct.unpack_from('<III', pe.img, pr + 12 * k) for k in range(psz // 12)] if pr else []):
+                new.update(self.cxx_targets(b, e, u))
+            order = sorted(self.insns)
+            for k, r in enumerate(order[:-1]):
+                i = self.insns[r]
+                if i.mnemonic == 'lea' and i.operands[1].type == X.X86_OP_MEM and i.operands[1].mem.base == X.X86_REG_RIP \
+                        and self.insns[order[k + 1]].mnemonic == 'ret':
+                    t = i.address + i.size + i.operands[1].mem.disp - pe.base
+                    if self.in_code(t): new.add(t)
+            new -= self.entries
+            if not new: break
+            self.entries.update(new)
+            for t in new: self.decode(t)
+        # switch tables: their case blocks are reached only through the table, so each case is an entry (a case after
+        # padding is otherwise not a block start, and the indirect jump finds no code there)
+        for _ in range(4):
+            new = self.jump_tables() - self.entries
+            if not new: break
+            self.entries.update(new)
+            for t in new: self.decode(t)
         # an int3 run between functions is padding the sweep decoded; it is still lifted (it traps if reached)
-        self.stats = dict(functions=len(funcs), relocs=len(relocs))
+        self.stats = dict(functions=len(funcs), relocs=len(relocs), cases=len(self.cases))
+
+    def jump_tables(self):
+        """the case targets of every `jmp reg` that reads a table of 32-bit offsets. Two shapes:
+           gcc/clang  lea rB, [rip + T]; movsxd rX, dword ptr [rB + rI*4]; add rX, rB; jmp rX    (target = T + entry)
+           msvc       lea rB, [rip + ImageBase]; mov eX, dword ptr [rB + rI*4 + D]; add rX, rB; jmp rX  (target = image + entry)
+           The case count comes from the bounds check before it (cmp rI, N; ja), else the table is read while its
+           targets stay inside the function that holds the jump."""
+        pe, ins = self.pe, self.insns; base = pe.base
+        order = sorted(ins); at = {r: k for k, r in enumerate(order)}
+        pr, psz = pe.dirs[3]
+        funcs = sorted(struct.unpack_from('<II', pe.img, pr + 12 * k) for k in range(psz // 12)) if pr else []
+        ents = sorted(self.entries)
+        def func_of(r):
+            lo, hi = 0, len(funcs)
+            while lo < hi:
+                m = (lo + hi) // 2
+                if funcs[m][0] <= r: lo = m + 1
+                else: hi = m
+            if lo and funcs[lo - 1][0] <= r < funcs[lo - 1][1]: return funcs[lo - 1]
+            # no unwind entry covers it (curl.exe has functions without one): the gap between the neighbouring entries
+            # holds it, which bounds an unchecked table the same way (a table read zero cases before, and the switch
+            # jumped to code that was never lifted)
+            g0 = funcs[lo - 1][1] if lo else 0; g1 = funcs[lo][0] if lo < len(funcs) else len(pe.img)
+            if g0 <= r < g1 and g1 - g0 <= 0x40000: return (g0, g1)
+            # a program with almost no unwind entries (curl.exe: 103 for 3 MB of code): the known function starts
+            # (call targets, exports) around it
+            j = bisect.bisect_right(ents, r)
+            return (ents[j - 1], ents[j] if j < len(ents) else g1) if j else None
+        out = set(); self.cases = getattr(self, 'cases', set())
+        for r in order:
+            i = ins[r]
+            if flow_mn(i.mnemonic) != 'jmp' or i.operands[0].type != X.X86_OP_REG: continue
+            jr = i.operands[0].reg; k = at[r]; back = [ins[order[j]] for j in range(max(0, k - 12), k)][::-1]
+            lea = {}; load = None; bound = None
+            for b in back:
+                ops = b.operands
+                if b.mnemonic == 'lea' and ops[1].type == X.X86_OP_MEM and ops[1].mem.base == X.X86_REG_RIP:
+                    lea.setdefault(ops[0].reg, b.address + b.size + ops[1].mem.disp - base)
+                elif load is None and b.mnemonic in ('movsxd', 'mov') and len(ops) == 2 and ops[1].type == X.X86_OP_MEM \
+                        and ops[1].mem.scale == 4 and ops[1].size == 4 and ops[1].mem.index:
+                    load = (ops[1].mem.base, ops[1].mem.index, ops[1].mem.disp, b.mnemonic, b)
+                elif load and bound is None and b.mnemonic == 'cmp' and ops[1].type == X.X86_OP_IMM:
+                    bound = ops[1].imm + 1
+                if b.mnemonic in ('ret', 'call') or (flow_mn(b.mnemonic) == 'jmp' and b is not i): break
+            if load and load[0] not in lea:
+                # the base can be loaded once at the top of the function (hoisted out of a loop): the last lea of that
+                # register from the function's start to the jump. A big function can be split into several unwind
+                # entries (sqlite3.exe's interpreter loop: the switch sits in a later piece, the lea in the first), so
+                # pieces that follow on from the previous one without a ret or jmp between them count as one function.
+                f0 = func_of(r)
+                for _ in range(8):
+                    if not f0 or f0[0] not in at or not at[f0[0]]: break
+                    pv = ins[order[at[f0[0]] - 1]]
+                    if pv.mnemonic in ('ret', 'int3') or flow_mn(pv.mnemonic) == 'jmp': break
+                    g = func_of(order[at[f0[0]] - 1])
+                    if not g or g[0] >= f0[0]: break
+                    f0 = (g[0], f0[1])
+                for j in range(k - 1, -1, -1):
+                    q = ins[order[j]]
+                    if f0 and order[j] < f0[0]: break
+                    if not f0 and k - j > 400: break
+                    if q.mnemonic == 'lea' and q.operands[0].reg == load[0] and q.operands[1].type == X.X86_OP_MEM \
+                            and q.operands[1].mem.base == X.X86_REG_RIP:
+                        lea[load[0]] = q.address + q.size + q.operands[1].mem.disp - base; break
+            if not load or load[0] not in lea: continue
+            if bound is None:
+                # no compare guards it when the index can only be small: CPython's opcode switch (python312.dll) indexes
+                # its 256-entry table with movzx ecx, bl. The last write of the index register sets the length; without
+                # it the walk stopped at the first case outside this unwind piece (36 of 191 cases, a jump to unlifted code)
+                fam = lambda rg: re.sub(r'^[re]|[xlhdwb]$|[dwb]$', '', i.reg_name(rg)) if rg else ''
+                ix = fam(load[1])
+                k0 = at.get(load[4].address - base, k)   # from the table load back: the index is often reused after it
+                for j in range(k0 - 1, max(-1, k0 - 48), -1):
+                    q = ins[order[j]]; qo = q.operands
+                    if flow_mn(q.mnemonic) == 'jmp' or q.mnemonic in ('ret', 'call'): break
+                    if not qo or qo[0].type != X.X86_OP_REG or fam(qo[0].reg) != ix: continue
+                    if q.mnemonic == 'movzx' and len(qo) == 2: bound = 256 if qo[1].size == 1 else 4096
+                    elif q.mnemonic == 'and' and len(qo) == 2 and qo[1].type == X.X86_OP_IMM and 0 <= qo[1].imm < 4096: bound = qo[1].imm + 1
+                    elif q.mnemonic in ('cmp', 'test'): continue
+                    break
+            rb = lea[load[0]]
+            if load[3] == 'movsxd' and not load[2]: tab, rel = rb, rb          # entries relative to the table
+            elif load[3] == 'mov' and rb == 0: tab, rel = load[2], 0           # image-relative entries (rB = ImageBase)
+            else: continue
+            f = func_of(r); n = bound if bound and 0 < bound <= 4096 else 4096
+            for e in range(n):
+                if not 0 <= tab + 4 * e <= len(pe.img) - 4: break
+                v = struct.unpack_from('<i', pe.img, tab + 4 * e)[0]; t = (rel + v) & 0xffffffff
+                if not self.in_code(t) or (not bound and (not f or not f[0] <= t < f[1])): break
+                out.add(t); self.cases.add(t)
+        return out
 
 
 STRING_OPS = {f'{p}{b}{s}' for p in ('', 'rep ', 'repe ', 'repne ') for b in ('movs', 'stos', 'lods', 'cmps', 'scas') for s in 'bwdq'}

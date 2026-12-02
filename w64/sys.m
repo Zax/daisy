@@ -83,8 +83,10 @@ W64(ole32, OleInitialize, uint32_t, void *r) { return 0; }
 W64(ole32, OleUninitialize, void, void) {}
 W64(ole32, RegisterDragDrop, uint32_t, void *w, void *t) { return 0; }
 W64(ole32, RevokeDragDrop, uint32_t, void *w) { return 0; }
-W64(advapi32, GetUserNameA, int, char *o, uint32_t *n) { strcpy(o, "Player"); *n = 7; return 1; }
-W64(advapi32, GetUserNameW, int, uint16_t *o, uint32_t *n) { n2w("Player", o, 7); *n = 7; return 1; }
+/* a short buffer (PuTTY asks with none first, to learn the size) gets the size and ERROR_INSUFFICIENT_BUFFER */
+static int user_short(void *o, uint32_t *n) { if (o && n && *n >= 7) return 0; if (n) *n = 7; *(uint32_t *)(w64_teb() + 0x68) = 122; return 1; }
+W64(advapi32, GetUserNameA, int, char *o, uint32_t *n) { if (user_short(o, n)) return 0; strcpy(o, "Player"); *n = 7; return 1; }
+W64(advapi32, GetUserNameW, int, uint16_t *o, uint32_t *n) { if (user_short(o, n)) return 0; n2w("Player", o, 7); *n = 7; return 1; }
 W64(advapi32, OpenProcessToken, int, void *p, uint32_t a, void **t) { *t = (void *)1; return 1; }
 W64(advapi32, RegCreateKeyExW, int, void *k, void *n, uint32_t r, void *c, uint32_t o, uint32_t s, void *a, void **h, void *d) { return 5; }
 W64(dbghelp, SymInitializeW, int, void *p, void *s, int i) { return 0; }

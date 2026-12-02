@@ -141,6 +141,15 @@ static int devmode(uint32_t i, uint8_t *o) { static const int m[][2] = {{0, 0}, 
 U(EnumDisplaySettingsW, int, const void *d, uint32_t i, uint8_t *o) { return devmode(i, o); }
 U(EnumDisplaySettingsExW, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { return devmode(i, o); }
 U(ChangeDisplaySettingsExW, int, const void *d, void *m, void *w, uint32_t f, void *l) { return 0; }
+#if DAISY_W32   /* 32-bit programs with a window: the A forms (64-bit programs get them from gap.c). A mode change always
+                  "succeeds": the game runs in a window or fills the screen as it is */
+U(ChangeDisplaySettingsA, int, void *m, uint32_t f) { return 0; }
+U(ChangeDisplaySettingsExA, int, const char *d, void *m, void *w, uint32_t f, void *l) { return 0; }
+U(EnumDisplaySettingsA, int, const char *d, uint32_t i, uint8_t *m) {
+    uint8_t w[220] = {0}; *(uint16_t *)(w + 68) = 220; if (!devmode(i, w)) return 0;
+    for (int k = 0; k < 32; k++) m[k] = (uint8_t)((uint16_t *)w)[k]; memcpy(m + 32, w + 64, 38);
+    for (int k = 0; k < 32; k++) m[70 + k] = (uint8_t)((uint16_t *)(w + 102))[k]; memcpy(m + 102, w + 166, 54); *(uint16_t *)(m + 36) = 156; return 1; }
+#endif
 /* window properties: an atom (a value below 0x10000, as VCL programs use) is named "#<atom>"; the table grows as
    needed (a program with many windows set more than the 64 it used to hold) */
 typedef struct { void *w; char n[48]; void *v; } wprop; static wprop *g_prop; static int g_nprop, g_cprop; static pthread_mutex_t g_pm = PTHREAD_MUTEX_INITIALIZER;

@@ -311,6 +311,11 @@ CRT(mbstowcs) { const uint8_t *s = P(a[1]); size_t n = strlen((const char *)s); 
 CRT(wcstombs) { const wc *s = WS(1); uint32_t n = wlen(s); if (!a[0]) return n; char *d = S(0); uint32_t i = 0; for (; i < a[2] && s[i]; i++) d[i] = s[i] < 256 ? (char)s[i] : '?'; if (i < a[2]) d[i] = 0; return i; }
 CRT(mbstowcs_s) { const uint8_t *s = P(a[3]); uint32_t n = (uint32_t)strnlen((const char *)s, a[4] == 0xffffffffu ? (size_t)-1 : a[4]); if (a[1] && n + 1 > a[2]) n = a[2] ? a[2] - 1 : 0; if (a[1]) { wc *d = WS(1); for (uint32_t i = 0; i < n; i++) d[i] = s[i]; d[n] = 0; } if (a[0]) *(uint32_t *)P(a[0]) = n + 1; return 0; }
 CRT(wcstombs_s) { const wc *s = WS(3); uint32_t n = 0; while ((a[4] == 0xffffffffu || n < a[4]) && s[n]) n++; if (a[1] && n + 1 > a[2]) n = a[2] ? a[2] - 1 : 0; if (a[1]) { char *d = S(1); for (uint32_t i = 0; i < n; i++) d[i] = s[i] < 256 ? (char)s[i] : '?'; d[n] = 0; } if (a[0]) *(uint32_t *)P(a[0]) = n + 1; return 0; }
+CRT(_mbtowc_l) { if (!a[1]) return 0; uint8_t c = *(uint8_t *)P(a[1]); if (!a[2]) return (uint32_t)-1; if (a[0]) *(wc *)P(a[0]) = c; return c ? 1 : 0; }   /* Luanti */
+/* the Visual C++ 2013 runtime's own wrapper (LÖVE's lua51.dll imports it from MSVCR120): a critical section as
+   InitializeCriticalSection makes one */
+void pe2_cs_init(uint32_t *cs);
+CRT(__crtInitializeCriticalSectionEx) { pe2_cs_init(P(a[0])); return 1; }
 CRT(mbtowc) { if (!a[1]) return 0; uint8_t c = *(uint8_t *)P(a[1]); if (!a[2]) return (uint32_t)-1; if (a[0]) *(wc *)P(a[0]) = c; return c ? 1 : 0; }
 CRT(mbrtowc) { if (!a[1]) return 0; uint8_t c = *(uint8_t *)P(a[1]); if (!a[2]) return (uint32_t)-2; if (a[0]) *(wc *)P(a[0]) = c; return c ? 1 : 0; }
 CRT(wctomb) { if (!a[0]) return 0; *S(0) = (a[1] & 0xffff) < 256 ? (char)a[1] : '?'; return 1; }
@@ -1067,6 +1072,8 @@ CRT(_tzset) { tzset(); g_daylight = daylight; g_timezone = (int32_t)timezone; re
 DATA(d_daylight, "_daylight") { return A32(&g_daylight); }
 DATA(d_timezone, "_timezone") { return A32(&g_timezone); }
 DATA(d_tzname, "_tzname") { if (!g_tzname[0]) { g_tzname[0] = A32(lodup(tzname[0])); g_tzname[1] = A32(lodup(tzname[1])); } return A32(g_tzname); }
+/* the ucrt forms are functions that return the same variables' addresses */
+CRT(__tzname) { if (!g_tzname[0]) { g_tzname[0] = A32(lodup(tzname[0])); g_tzname[1] = A32(lodup(tzname[1])); } return A32(g_tzname); }
 CRT(__daylight) { return A32(&g_daylight); }
 CRT(__timezone) { return A32(&g_timezone); }
 CRT(_get_daylight) { *(int32_t *)P(a[0]) = g_daylight; return 0; }
@@ -1158,6 +1165,7 @@ CRT(__p___argc) { args(); return A32(&g_argc); }
 CRT(__p___argv) { args(); return A32(&g_argv); }
 CRT(__p___wargv) { args(); return A32(&g_wargv); }
 CRT(__p__environ) { args(); return A32(&g_env); }
+CRT(__p___initenv) { args(); return A32(&g_env); }   /* the environment main() was given (Julius reads it at start) */
 CRT(__p__wenviron) { args(); return A32(&g_wenv); }
 CRT(__p__acmdln) { args(); return A32(&g_acmd); }
 CRT(__p__wcmdln) { args(); return A32(&g_wcmd); }

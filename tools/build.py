@@ -289,7 +289,7 @@ def main():
     gui, why = gui_mode([j[0] for j in jobs])
     if plugin: gui, why = True, 'a plug-in (its editor is a window)'
     print('window layer:', 'full (32-bit GUI)' if gui else 'classic', '-', why)
-    guifiles = {'gui32.m', 'gui32_font.m', 'w32glue.m'}
+    guifiles = {'gui32.m', 'gui32_font.m', 'gui32_more.m', 'w32glue.m'}
     srcs = [os.path.join(rt, f) for f in sorted(os.listdir(rt)) if f.endswith(('.c', '.s', '.m'))
             and (f not in guifiles if not gui else f != 'user32.m')
             and (f != 'steam32.c' or steam_ok(jobs))]   # the Steam bridge: only for a Steam game
@@ -316,7 +316,7 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
         # as a wrapper that includes it, so the invokers see its static functions
         defs = (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else [])
         for k, f in enumerate(srcs):
-            if os.path.basename(f) in ('gui32.m', 'gui32_font.m', 'w32glue.m'):
+            if os.path.basename(f) in ('gui32.m', 'gui32_font.m', 'gui32_more.m', 'w32glue.m'):
                 o = os.path.join(outdir, 'a64inv_' + os.path.basename(f))
                 r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'tools', 'a64thunks.py'), '--invokers', f, o, '-I', rt] + defs, capture_output=True, text=True)
                 if r.returncode: return r

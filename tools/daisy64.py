@@ -46,7 +46,11 @@ def visit(f):
     for x in sorted(os.listdir(folder)):
         x = x.lower()
         if x.endswith('.dll') and x not in skip and not x.startswith(NATIVE) and (x.encode() in b or x.encode('utf-16le') in b):
-            try: visit(x)
+            try:
+                # a 32-bit library named by a 64-bit program is one it hands to something else (WinMerge's and 7-Zip's
+                # 32-bit Explorer extensions); a 64-bit process cannot load it
+                if pe64.PE64(files[x]).is64: visit(x)
+                else: print('not built (32-bit, a 64-bit program cannot load it):', x)
             except Exception as e: print('not built', x, e)
 import re as _re
 sys.path.insert(0, H + '/tools'); from anticheat import AC, found as _found   # left out, and the app gets no network (single player only)
@@ -62,7 +66,11 @@ for f in sorted(plug):
     try:
         if pe64.PE64(files[f]).is64 and f not in skip: visit(f)
     except Exception as e: print('not built', f, e)
-order = [f for f in order if f != exe.lower()]; seen.discard(exe.lower()); visit(exe.lower()); order.remove(exe.lower()); order.append(exe.lower()); base = 0x200000000; regs = []
+order = [f for f in order if f != exe.lower()]; seen.discard(exe.lower()); visit(exe.lower()); order.remove(exe.lower()); order.append(exe.lower()); regs = []
+# where the libraries go, one after another. On Apple silicon the system's shared library cache sits around
+# 0x180000000-0xac0000000 and the range 64 GB-448 GB is reserved by the system (an mmap hint there is moved), so an
+# arm64 build puts them at 1 TB, which is free; x86-64 keeps 8 GB.
+base = 0x200000000 if ARCH == 'x86_64' else 0x10000000000
 def progress(stage, done, total): print('@P %s %.4f' % (stage, min(1.0, done / total) if total else 1.0), flush=True)   # read by app/convert.sh for the progress bar
 _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
 def a64_module(path, pfx, b):
@@ -82,9 +90,10 @@ def a64_module(path, pfx, b):
     open(f'{B}/src/{pfx}.flags', 'w').write('\n')
 for i, f in enumerate(order):
     pe64.inspect(files[f]); p = pe64.PE64(files[f]); pfx = 'm%d' % i; b = None
-    if f != exe.lower(): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
+    # on arm64 a program below 4 GB moves up like a library: Apple silicon reserves that range in every process
+    if f != exe.lower() or (ARCH == 'arm64' and p.base < 0x100000000): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
     if ARCH == 'arm64': a64_module(files[f], pfx, b); regs.append(pfx); _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot); continue
-    pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True); regs.append(pfx)
+    pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True, one_segment=len(order) > 48); regs.append(pfx)   # 255 sections at most
     s = open(f'{B}/src/{pfx}.s').read().replace(f'{B}/src/', ''); open(f'{B}/src/{pfx}.s', 'w').write(s)
     _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot)
 open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n'
@@ -155,17 +164,21 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
             o = f.rsplit('.', 1); o = o[0] + '.a64.' + o[1]
             r = subprocess.run([sys.executable, '-I', H + '/tools/a64thunks.py', f, o, '-I', 'src', '-I', 'src/w64'], capture_output=True, text=True)
             return f, o, r
-        with cf.ThreadPoolExecutor(os.cpu_count() or 4) as ex:
+        with cf.ThreadPoolExecutor(int(os.environ.get('DAISY_JOBS') or 0) or os.cpu_count() or 4) as ex:
             gen = list(ex.map(thunks, [f for f in srcs if f.endswith(('.c', '.m')) and not f.endswith('a64glue.c')]))
         if any(r.returncode for _, _, r in gen): print('\n'.join((r.stdout + r.stderr).strip() for _, _, r in gen if r.returncode)); sys.exit('arm64 entry points could not all be made')
         print('arm64 entry points:', sum(int(r.stdout.split()[1]) for _, _, r in gen if r.stdout.split()[1:2] and r.stdout.split()[1].isdigit()))
         srcs = [o for _, o, _ in gen] + [f for f in srcs if f.endswith(('.s', 'a64glue.c'))]
-        srcs += sorted(f'src/{d}/{x}' for d in os.listdir('src') if d.endswith('_a64') for x in os.listdir(f'src/{d}') if x.endswith('.c'))
+        # lifted code is linked as one run between two markers (w64/a64glue.c in_lifted reads them)
+        os.makedirs('src/mark', exist_ok=True)
+        open('src/mark/a.c', 'w').write('__attribute__((used, aligned(16))) void a64lift_begin(void) { __asm__ volatile("nop"); }\n')
+        open('src/mark/z.c', 'w').write('__attribute__((used, aligned(16))) void a64lift_end(void) { __asm__ volatile("nop"); }\n')
+        srcs += ['src/mark/a.c'] + sorted(f'src/{d}/{x}' for d in os.listdir('src') if d.endswith('_a64') for x in os.listdir(f'src/{d}') if x.endswith('.c')) + ['src/mark/z.c']
     def one(f):
         x = ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'] if '_a64/' in f else []
         return subprocess.run(cc + x + [f, '-o', 'obj/' + f.replace('/', '_') + '.o'], capture_output=True, text=True)
     stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
-    with cf.ThreadPoolExecutor(os.cpu_count() or 4) as ex:
+    with cf.ThreadPoolExecutor(int(os.environ.get('DAISY_JOBS') or 0) or os.cpu_count() or 4) as ex:
         for f, r in zip(srcs, ex.map(one, srcs)):
             sdone += os.path.getsize(f); progress('compile', sdone, stot)
             if r.returncode: bad += [l for l in (r.stdout + r.stderr).splitlines() if 'error' in l][:5] or [f'{f}: compile failed']

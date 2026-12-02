@@ -18,6 +18,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/ucontext.h>
@@ -145,7 +146,12 @@ void a64_go(cpu_t *c) {
         if (f) MUSTTAIL return f(c);
         if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
         const a64_thunk *t = thunk_at(a);
-        if (t) { t->thunk(c); c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue; }
+        if (t) {
+            static int tr = -1; if (tr < 0) tr = getenv("W64_ITRACE") != 0;   /* debugging aid: every Windows call, its first arguments and result */
+            if (tr) { uint64_t a1 = c->r[1], a2 = c->r[2]; t->thunk(c); fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
+                (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)c->r[0], (unsigned long long)LD64(0, c->r[4])); }
+            else t->thunk(c);
+            c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue; }
         if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) {
             w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16)); c->r[0] = 0;
             c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue;
@@ -224,7 +230,22 @@ void a64_trap(cpu_t *c, greg_t a, int kind) {
     /* int3, ud2, a division fault: a Windows exception at that instruction, as the processor would raise it */
     static const uint32_t code[] = {0x80000003, 0xc000001d, 0xc000001d, 0xc0000094};
     uint32_t k = kind >= 0 && kind < 4 ? code[kind] : 0xc000001d;
-    if (kind == 0 && LD8(0, a) == 0xcd && LD8(0, a + 1) == 0x29) { fprintf(stderr, "w64: the program stopped itself (fast fail %llu) at %#llx\n", (unsigned long long)c->r[1], (unsigned long long)a); fflush(0); _exit(71); }
+    if (kind == 0 && LD8(0, a) == 0xcd && LD8(0, a + 1) == 0x29) {
+        fprintf(stderr, "w64: the program stopped itself (fast fail %llu) at %#llx\n", (unsigned long long)c->r[1], (unsigned long long)a);
+        /* the stack can end a few hundred bytes above rsp (a failure in startup code): read only mapped pages,
+           or the scan itself faults and the report is lost */
+        uint64_t s = c->r[4], e = (s & ~0xfffull) + 0x1000;
+        {   /* msync says "mapped", not "readable": a guard page passes it. A pipe write fails with EFAULT instead of faulting */
+            int pf[2]; char t;
+            if (pipe(pf) == 0) { while (e - s < 0x8000 && write(pf[1], (void *)e, 1) == 1) { e += 0x1000; read(pf[0], &t, 1); } close(pf[0]); close(pf[1]); } }
+        if (getenv("W64_EXC")) { /* a debugging aid: the raw stack goes to $W64_EXC_DUMP (rsp first) */
+            fprintf(stderr, "w64:   rsp %#llx rbp %#llx, %llu stack bytes\n", (unsigned long long)s, (unsigned long long)c->r[5], (unsigned long long)(e - s));
+            const char *dp = getenv("W64_EXC_DUMP"); FILE *df = dp ? fopen(dp, "wb") : 0;
+            if (df) { fwrite(&s, 8, 1, df); fwrite((void *)s, 1, e - s, df); fclose(df); } }
+        if (getenv("W64_EXC"))   /* the return addresses still on the stack, newest first */
+            for (int i = 0, k = 0; i < (int)((e - s) / 8) && k < 24; i++) { uint64_t v = ((uint64_t *)c->r[4])[i]; const w64_mod *m = w64_mod_at(v);
+                if (m) { fprintf(stderr, "w64:   [rsp+%#x] %s+%#llx\n", i * 8, m->name, (unsigned long long)(v - m->base)); k++; } }
+        fflush(0); _exit(71); }
     if (kind == 0 && LD8(0, a) != 0xcc) k = 0xc000001d;
     if (kind == 1) { fprintf(stderr, "w64: a branch at %#llx leaves the program's code\n", (unsigned long long)a); fflush(0); _exit(72); }
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, a, c->r[4]);
@@ -234,7 +255,11 @@ void a64_cpuid(cpu_t *c) {
     /* what the lifter implements: SSE and SSE2 (with cmpxchg16b, popcnt and lzcnt, which it lifts too) */
     uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
     if (leaf == 0) { a = 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
-    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 13 | 1u << 23; d = 0x07808111 | 1u << 24 | 1u << 25 | 1u << 26; }
+    /* edx: fpu tsc cx8 cmov fxsr sse sse2. NOT mmx (bit 23): the lifter has no MMX registers, and SDL2 picks its MMX
+       blitters when the bit is set (NXEngine on arm64 stopped at the first emms) */
+    /* ecx: sse3 (0), ssse3 (9), cx16 (13), sse4.1 (19), popcnt (23). Not sse4.2 (20): pcmpestri/pcmpistri are not lifted yet
+       (crc32 and pcmpgtq are). tests/arm64/certify.py proves every one of these against x86 */
+    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26; }
     else if (leaf == 0x80000000) a = 0x80000001;
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
     c->r[0] = a; c->r[3] = b; c->r[1] = cx; c->r[2] = d;
@@ -326,6 +351,8 @@ static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
 }
 static int in_lifted(uint64_t pc) {
     static uint64_t lo, hi;
+    extern void a64lift_begin(void) __attribute__((weak_import)), a64lift_end(void) __attribute__((weak_import));
+    if (!hi && a64lift_begin && a64lift_end) { lo = (uint64_t)(uintptr_t)a64lift_begin; hi = (uint64_t)(uintptr_t)a64lift_end; }   /* the run tools/daisy64.py links */
     if (!hi) { unsigned long n = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__a64lift", &n); lo = (uint64_t)(uintptr_t)t; hi = lo + n; }
     return pc >= lo && pc < hi;
 }
@@ -344,9 +371,11 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
         return;
     }
     const w64_mod *m = t_cpu ? w64_mod_at(t_cpu->eip) : 0;
-    fprintf(stderr, "w64: fault (signal %d) at %#llx, address %p; the program was last dispatched at %#llx (%s+%#llx)\n", s,
+    /* snprintf + write, never fprintf: the fault can land inside a stdio call that holds stderr's lock (NXEngine on
+       arm64 faulted inside the unlifted-instruction report), and fprintf here then waits on it forever */
+    char b[400]; int n = snprintf(b, sizeof b, "w64: fault (signal %d) at %#llx, address %p; the program was last dispatched at %#llx (%s+%#llx)\n", s,
             (unsigned long long)pc, si->si_addr, t_cpu ? (unsigned long long)t_cpu->eip : 0ull, m ? m->name : "?", m && t_cpu ? (unsigned long long)(t_cpu->eip - m->base) : 0ull);
-    fflush(0);
+    if (n > 0) write(2, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1);
     sigaction(s, &g_prev[s], 0);
 }
 void w64_seh_thread(void) { stack_t ss = {malloc(65536), 65536, 0}; sigaltstack(&ss, 0); }

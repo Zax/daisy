@@ -16,7 +16,9 @@ Download the latest version from [Releases](https://github.com/nullmoth/daisy/re
    once. Apps DAISY makes for you open normally.
 4. If macOS asks to install the command line developer tools, say yes. DAISY uses Apple's compiler to build each app.
 
-You need macOS 13 or later. Converted apps run on Intel Macs, and on Apple silicon through Rosetta.
+You need macOS 13 or later. DAISY builds for the Mac you convert on: an Apple silicon Mac gets a native Apple silicon
+app, an Intel Mac gets an Intel app. Audio plug-ins are still built for Intel and run through Rosetta on Apple silicon.
+To pick yourself, start the conversion with `DAISY_ARCH=x86_64`, `arm64`, or `universal`.
 
 ## Using it
 
@@ -63,6 +65,12 @@ plug-ins in `~/Library/Audio/Plug-Ins`, with their own editor windows. They work
 - Games with kernel anti-cheat (EasyAntiCheat, BattlEye, Vanguard and the like). DAISY spots these and says so instead
   of converting them.
 - Games whose program is encrypted by DRM (Denuvo, SecuROM, StarForce and the like).
+- .NET programs and Unity games built with Mono. They make their machine code while they run, and DAISY can only
+  rewrite code that exists ahead of time. DAISY says so instead of converting them. (Unity games built with IL2CPP
+  work.)
+
+Programs that use LuaJIT (LÖVE games, Luanti and others) run their Lua in LuaJIT's interpreter, because its compiler
+also makes code while running. They work, but heavy Lua code runs slower than on Windows.
 
 ## Tips
 

@@ -197,6 +197,28 @@ def cases(mode):
               'cvttps2dq xmm1, xmm2', 'cvtps2pd xmm1, xmm2', 'cvtpd2ps xmm1, xmm2', 'cvtdq2pd xmm1, xmm2', 'cvttpd2dq xmm1, xmm2',
               'cvtpd2dq xmm1, xmm2', f'stmxcsr {m(32)}', f'movnti {m(32)}, eax'):
         add(t)
+    # SSE3, SSSE3, SSE4.1 and crc32/pcmpgtq: what a64_cpuid advertises
+    for op in ('haddps hsubps haddpd hsubpd addsubps addsubpd pshufb pmaddubsw pmulhrsw phaddw phaddd phaddsw phsubw phsubd '
+               'phsubsw pabsb pabsw pabsd psignb psignw psignd pmaxsb pmaxsd pmaxuw pmaxud pminsb pminsd pminuw pminud '
+               'pcmpeqq pcmpgtq pmuldq movsldup movshdup phminposuw').split():
+        add(f'{op} {X}'); add(f'{op} {xm}')
+    for op, wd in (('pmovsxbw', 64), ('pmovsxbd', 32), ('pmovsxbq', 16), ('pmovsxwd', 64), ('pmovsxwq', 32), ('pmovsxdq', 64),
+                   ('pmovzxbw', 64), ('pmovzxbd', 32), ('pmovzxbq', 16), ('pmovzxwd', 64), ('pmovzxwq', 32), ('pmovzxdq', 64), ('movddup', 64)):
+        add(f'{op} {X}'); add(f'{op} xmm1, {m(wd)}')
+    for t in ('palignr xmm1, xmm2, 5', 'palignr xmm1, xmm2, 19', f'palignr {xm}, 8', 'pblendw xmm1, xmm2, 0xa5', 'blendps xmm1, xmm2, 6',
+              'blendpd xmm1, xmm2, 2', 'pblendvb xmm1, xmm2, xmm0', 'blendvps xmm1, xmm2, xmm0', 'blendvpd xmm1, xmm2, xmm0',
+              'pinsrb xmm1, eax, 9', 'pinsrd xmm1, eax, 2', f'pinsrd xmm1, {m(32)}, 3', 'pextrb eax, xmm1, 13', 'pextrd eax, xmm1, 1',
+              f'pextrd {m(32)}, xmm1, 2', 'extractps eax, xmm1, 3', 'insertps xmm1, xmm2, 0x9c', f'insertps xmm1, {m(32)}, 0x21',
+              'roundps xmm1, xmm2, 0', 'roundps xmm1, xmm2, 1', 'roundpd xmm1, xmm2, 2',
+              'roundpd xmm1, xmm2, 3', 'roundss xmm1, xmm2, 0', 'roundsd xmm1, xmm2, 3', 'roundps xmm1, xmm2, 4',
+              'mpsadbw xmm1, xmm2, 5', 'dpps xmm1, xmm2, 0xf1', 'dppd xmm1, xmm2, 0x31', 'crc32 eax, bl', 'crc32 eax, bx', 'crc32 eax, ebx',
+              f'crc32 eax, {m(32)}', f'movntdqa {xm}'):
+        add(t)
+    # ptest: the manual clears OF SF AF PF; Rosetta leaves them as they were, so only ZF and CF are compared
+    add('ptest xmm1, xmm2', 0x894); add(f'ptest {xm}', 0x894)
+    if mode == 64:
+        for t in ('pinsrq xmm1, rax, 1', 'pextrq rax, xmm1, 1', 'crc32 rax, rbx'):
+            add(t)
     if mode == 64:
         for t in ('movq xmm1, rax', 'movq rax, xmm1', 'cvtsi2ss xmm1, rax', 'cvtsi2sd xmm1, rax', 'cvtss2si rax, xmm1',
                   'cvttss2si rax, xmm1', 'cvtsd2si rax, xmm1', 'cvttsd2si rax, xmm1', 'movnti qword ptr [rbx + 8], rax',

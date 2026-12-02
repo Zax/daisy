@@ -505,6 +505,9 @@ C(wcstof, float, const uint16_t *s, uint16_t **e) { return (float)w_msvcrt_wcsto
 C(_wtoi, int, const uint16_t *s) { char b[128]; return atoi(wnum(s, b)); }
 C(mbrtowc, uint64_t, uint16_t *o, const char *s, uint64_t n, void *st_) { if (!s || !n) return s ? ~1ull : 0; if (o) *o = (uint8_t)*s; return *s != 0; }
 C(mbrlen, uint64_t, const char *s, uint64_t n, void *st_) { return s && n && *s; }
+/* one byte is one character here, as in mbrtowc above (Luanti calls the locale form) */
+C(mbtowc, int, uint16_t *o, const char *s, uint64_t n) { if (!s) return 0; if (!n) return -1; if (o) *o = (uint8_t)*s; return *s != 0; }
+C(_mbtowc_l, int, uint16_t *o, const char *s, uint64_t n, void *loc) { if (!s) return 0; if (!n) return -1; if (o) *o = (uint8_t)*s; return *s != 0; }
 C(wcrtomb, uint64_t, char *o, uint16_t c, void *st_) { if (o) *o = c < 256 ? (char)c : '?'; return 1; }
 C(wctomb, int, char *o, uint16_t c) { if (o) *o = c < 256 ? (char)c : '?'; return o != 0; }
 C(mbsrtowcs, uint64_t, uint16_t *o, const char **s, uint64_t n, void *st_) { uint64_t r = w_msvcrt_mbstowcs(o, *s, n); if (o) *s = 0; return r; }

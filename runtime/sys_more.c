@@ -127,22 +127,30 @@ NATIVE(kernel32, DeleteFileA, 1) { char *h = win2host(P(a[0])); int r = unlink(h
 NATIVE(kernel32, RemoveDirectoryW, 1) { char *h = hostw(a[0]); if (!h) { set_last_error(3); return 0; } int r = rmdir(h); free(h); if (r) { host_errno_to_win(); return 0; } return 1; }
 NATIVE(kernel32, RemoveDirectoryA, 1) { char *h = win2host(P(a[0])); int r = rmdir(h); free(h); if (r) { host_errno_to_win(); return 0; } return 1; }
 NATIVE(kernel32, GetDiskFreeSpaceW, 5) { static pe2_fn f; if (!f) f = pe2_native_fn("kernel32.dll", "GetDiskFreeSpaceA"); uint32_t t[4]; uint32_t b[5] = {0, A32(&t[0]), A32(&t[1]), A32(&t[2]), A32(&t[3])}; uint32_t r = (uint32_t)f(b); for (int i = 0; i < 4; i++) if (a[i + 1]) *(uint32_t *)P(a[i + 1]) = t[i]; return r; }
-NATIVE(kernel32, GetTempFileNameW, 4) {
-    char *dir = w2u(P(a[0])), *pre = a[1] ? w2u(P(a[1])) : strdup("");
+static uint32_t tempname(char *dir, char *pre, uint32_t unique, char *win);
+NATIVE(kernel32, GetTempFileNameW, 4) { char win[600]; uint32_t r = tempname(w2u(P(a[0])), a[1] ? w2u(P(a[1])) : strdup(""), a[2], win); if (r) u2w(win, P(a[3]), 260); return r; }
+NATIVE(kernel32, GetTempFileNameA, 4) {   /* TrackMania Nations' installer */
+    char win[600]; uint32_t r = tempname(strdup(P(a[0])), strdup(a[1] ? (char *)P(a[1]) : ""), a[2], win);
+    if (r) { strncpy(P(a[3]), win, 259); ((char *)P(a[3]))[259] = 0; } return r;
+}
+static uint32_t tempname(char *dir, char *pre, uint32_t unique, char *win) {   /* frees dir and pre; win: 600 bytes */
+    if (!pre) pre = strdup("");
     if (!dir) { free(pre); set_last_error(267); return 0; }
     if (strlen(pre) > 3) pre[3] = 0;
-    uint32_t u = a[2] & 0xffff, r = 0; char win[600];
+    uint32_t u = unique & 0xffff, r = 0;
     size_t dl = strlen(dir); const char *sep = dl && (dir[dl - 1] == '\\' || dir[dl - 1] == '/') ? "" : "\\";
-    if (u) { snprintf(win, sizeof win, "%s%s%s%X.tmp", dir, sep, pre, u); r = u; }
+    if (u) { snprintf(win, 600, "%s%s%s%X.tmp", dir, sep, pre, u); r = u; }
     else for (int tries = 0; tries < 65535 && !r; tries++) {
-        uint32_t n = (arc4random() & 0xffff) | 1; snprintf(win, sizeof win, "%s%s%s%X.tmp", dir, sep, pre, n);
+        uint32_t n = (arc4random() & 0xffff) | 1; snprintf(win, 600, "%s%s%s%X.tmp", dir, sep, pre, n);
         char *h = win2host(win); int fd = open(h, O_CREAT | O_EXCL | O_WRONLY, 0644); free(h);
         if (fd >= 0) { close(fd); r = n; } else if (errno != EEXIST) { host_errno_to_win(); break; }
     }
     free(dir); free(pre);
-    if (!r) return 0;
-    u2w(win, P(a[3]), 260); return r;
+    return r;
 }
+/* in place for a string, or one character in the low word (a pointer's high word is never zero here) */
+NATIVE(user32, CharUpperA, 1) { if (a[0] >> 16) { for (char *c = P(a[0]); *c; c++) *c = toupper((unsigned char)*c); return a[0]; } return (uint32_t)toupper(a[0] & 0xff); }
+NATIVE(user32, CharLowerA, 1) { if (a[0] >> 16) { for (char *c = P(a[0]); *c; c++) *c = tolower((unsigned char)*c); return a[0]; } return (uint32_t)tolower(a[0] & 0xff); }
 NATIVE(kernel32, LoadLibraryExW, 3) {
     char *n = w2u(P(a[0])); if (!n) { set_last_error(87); return 0; }
     uint32_t h = pe2_load_library(n); if (!h) { fprintf(stderr, "pe2: LoadLibraryExW(%s) failed\n", n); set_last_error(126); }
@@ -244,6 +252,29 @@ static uint32_t atom_del(uint32_t at) {
 }
 NATIVE(kernel32, GlobalDeleteAtom, 1) { return atom_del(a[0] & 0xffff); }
 NATIVE(kernel32, DeleteAtom, 1) { return atom_del(a[0] & 0xffff); }
+/* the ANSI forms (MinGW's gcc 3.4 shared-pointer runtime keeps its state in atoms: OpenArena stopped when
+   GetAtomNameA failed) go through the same table */
+static uint32_t atom_a(uint32_t p, int add) {
+    if (!(p >> 16)) return p;
+    const char *s = P(p); size_t n = strlen(s); uint16_t *w = lo_alloc((uint32_t)(2 * n + 2), 1); if (!w) return 0;
+    u2w(s, w, (uint32_t)n + 1); uint32_t r = atom_of(A32(w), add, 0); lo_free(w); return r;
+}
+NATIVE(kernel32, GlobalAddAtomA, 1) { return atom_a(a[0], 1); }
+NATIVE(kernel32, GlobalFindAtomA, 1) { return atom_a(a[0], 0); }
+NATIVE(kernel32, AddAtomA, 1) { return atom_a(a[0], 1); }
+NATIVE(kernel32, FindAtomA, 1) { return atom_a(a[0], 0); }
+static uint32_t atom_name(uint32_t at, char *t, size_t cap) {
+    at &= 0xffff;
+    if (at < 0xc000) snprintf(t, cap, "#%u", at); else if (at - 0xc000 < 4096 && g_atom[at - 0xc000].refs) snprintf(t, cap, "%s", g_atom[at - 0xc000].n); else { set_last_error(6); return 0; }
+    return 1;
+}
+static uint32_t atom_name_a(uint32_t at, char *out, uint32_t cap) {
+    char t[260]; if (!atom_name(at, t, sizeof t) || !cap) return 0;
+    uint32_t n = (uint32_t)strlen(t); if (n >= cap) n = cap - 1; memcpy(out, t, n); out[n] = 0; return n;
+}
+NATIVE(kernel32, GlobalGetAtomNameA, 3) { return atom_name_a(a[0], P(a[1]), a[2]); }
+NATIVE(kernel32, GetAtomNameA, 3) { return atom_name_a(a[0], P(a[1]), a[2]); }
+NATIVE(kernel32, GetAtomNameW, 3) { char t[260]; if (!atom_name(a[0], t, sizeof t)) return 0; uint32_t n; wput(t, a[1], a[2], &n); return n; }
 NATIVE(kernel32, GlobalGetAtomNameW, 3) {
     uint32_t at = a[0] & 0xffff; char t[260];
     if (at < 0xc000) snprintf(t, sizeof t, "#%u", at); else if (at - 0xc000 < 4096 && g_atom[at - 0xc000].refs) snprintf(t, sizeof t, "%s", g_atom[at - 0xc000].n); else { set_last_error(6); return 0; }
@@ -446,8 +477,9 @@ static uint8_t *file_image(const char *host, uint32_t *isz) {   /* a PE file lai
     }
     free(b); *isz = size; return img;
 }
-static uint8_t *verres(uint32_t name, uint32_t *size) {   /* malloc'd copy of the RT_VERSION resource */
-    char *u = w2u(P(name)); if (!u) return 0;
+static uint8_t *verres_u(char *u, uint32_t *size);
+static uint8_t *verres(uint32_t name, uint32_t *size) { char *u = w2u(P(name)); return u ? verres_u(u, size) : 0; }
+static uint8_t *verres_u(char *u, uint32_t *size) {   /* malloc'd copy of the RT_VERSION resource; frees u */
     const char *base = strrchr(u, '\\'); base = base ? base + 1 : u;
     uint32_t h = pe2_module_by_name(base); uint8_t *img = 0, *own = 0; uint32_t isz = 0;
     if (h) img = P(h); else { char *hp = win2host(u); img = own = file_image(hp, &isz); free(hp); }
@@ -463,10 +495,18 @@ NATIVE(version, GetFileVersionInfoW, 4) {
     uint32_t sz = 0; uint8_t *r = verres(a[0], &sz); if (!r) { set_last_error(1813); return 0; }
     memcpy(P(a[3]), r, sz < a[2] ? sz : a[2]); free(r); return 1;
 }
+/* the A forms (Cave Story reads its own version): the same resource. VerQueryValueA answers the binary values (the
+   root VS_FIXEDFILEINFO and \\VarFileInfo\\Translation through the W walk); a string value would need an ANSI copy of
+   the block, which Windows appends and this does not, so those report not found */
+NATIVE(version, GetFileVersionInfoSizeA, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 0; uint32_t sz = 0; uint8_t *r = verres_u(strdup(P(a[0])), &sz); if (!r) { set_last_error(1813); return 0; } free(r); return sz; }
+NATIVE(version, GetFileVersionInfoA, 4) {
+    uint32_t sz = 0; uint8_t *r = verres_u(strdup(P(a[0])), &sz); if (!r) { set_last_error(1813); return 0; }
+    memcpy(P(a[3]), r, sz < a[2] ? sz : a[2]); free(r); return 1;
+}
 /* VS_VERSIONINFO nodes: wLength, wValueLength, wType, szKey, padding, value, padding, children */
 static uint32_t al4(uint32_t x) { return (x + 3) & ~3u; }
-NATIVE(version, VerQueryValueW, 4) {
-    const uint8_t *blk = P(a[0]); char *path = w2u(P(a[1])); if (!path) return 0;
+static uint64_t verq(uint32_t *a, char *path) {   /* frees path */
+    const uint8_t *blk = P(a[0]); if (!path) return 0;
     uint32_t node = 0, total = rd16(blk);
     char *save = 0; char *seg = strtok_r(path, "\\", &save);
     while (seg) {
@@ -489,6 +529,8 @@ NATIVE(version, VerQueryValueW, 4) {
     *(uint32_t *)P(a[2]) = A32(blk) + al4(k + 2 * kl + 2); *(uint32_t *)P(a[3]) = ty == 1 ? vl : vl;
     return 1;
 }
+NATIVE(version, VerQueryValueW, 4) { return verq(a, w2u(P(a[1]))); }
+NATIVE(version, VerQueryValueA, 4) { return verq(a, strdup(P(a[1]))); }
 
 /* ---------------- printing and sessions: there are no printers here ---------------- */
 NATIVE(winspool, EnumPrintersW, 7) { if (a[5]) *(uint32_t *)P(a[5]) = 0; if (a[6]) *(uint32_t *)P(a[6]) = 0; return 1; }
@@ -790,7 +832,8 @@ NATIVE(kernel32, GetConsoleScreenBufferInfo, 2) {
     int fd = file_fd(a[0]); struct winsize ws;
     if (fd < 0 || !isatty(fd) || ioctl(fd, TIOCGWINSZ, &ws) || !ws.ws_col) { set_last_error(6); return 0; }
     int16_t *o = P(a[1]); memset(o, 0, 22);
-    o[0] = (int16_t)ws.ws_col; o[1] = (int16_t)ws.ws_row; o[4] = 7;   /* size, cursor 0,0, attributes: light grey */
+    extern int pe2_con_x, pe2_con_y;
+    o[0] = (int16_t)ws.ws_col; o[1] = (int16_t)ws.ws_row; o[2] = (int16_t)pe2_con_x; o[3] = (int16_t)pe2_con_y; o[4] = 7;   /* size, cursor, light grey */
     o[5] = 0; o[6] = 0; o[7] = (int16_t)(ws.ws_col - 1); o[8] = (int16_t)(ws.ws_row - 1); o[9] = (int16_t)ws.ws_col; o[10] = (int16_t)ws.ws_row;
     return 1;
 }
@@ -928,3 +971,25 @@ NATIVE(rpcrt4, RpcStringFreeA, 1) { uint32_t *p = P(a[0]); if (*p) lo_free(P(*p)
 /* named mappings shared between programs: there is no other program to share with, so none exists yet */
 NATIVE(kernel32, OpenFileMappingW, 3) { set_last_error(2); return 0; }
 NATIVE(kernel32, OpenFileMappingA, 3) { set_last_error(2); return 0; }
+
+/* MPC-HC's start (EnumFontFamiliesW, GetTextCharsetInfo, SetDllDirectoryW, PathFileExistsW) */
+NATIVE(gdi32, EnumFontFamiliesW, 4) {   /* (dc, family or 0, proc, lparam): the Ex form with a LOGFONTW naming it */
+    uint16_t *lf = lo_alloc(92, 1); if (!lf) return 0;
+    ((uint8_t *)lf)[23] = 1;            /* lfCharSet = DEFAULT_CHARSET */
+    if (a[1]) { const uint16_t *s = P(a[1]); for (int i = 0; i < 31 && s[i]; i++) lf[14 + i] = s[i]; }
+    uint32_t r = (uint32_t)callnat("gdi32.dll", "EnumFontFamiliesExW", (uint32_t[]){a[0], A32(lf), a[2], a[3], 0});
+    lo_free(lf); return r;
+}
+NATIVE(gdi32, EnumFontFamiliesA, 4) {
+    uint8_t *lf = lo_alloc(60, 1); if (!lf) return 0; lf[23] = 1;
+    if (a[1]) snprintf((char *)lf + 28, 32, "%s", (const char *)P(a[1]));
+    uint32_t r = (uint32_t)callnat("gdi32.dll", "EnumFontFamiliesExA", (uint32_t[]){a[0], A32(lf), a[2], a[3], 0});
+    lo_free(lf); return r;
+}
+NATIVE(gdi32, GetTextCharsetInfo, 3) { if (a[1]) memset(P(a[1]), 0, 24); return 0; }   /* ANSI_CHARSET, no signature */
+NATIVE(gdi32, GetTextCharset, 1) { return 0; }
+NATIVE(kernel32, SetDllDirectoryW, 1) { return 1; }   /* the program's libraries are already linked in */
+NATIVE(kernel32, SetDllDirectoryA, 1) { return 1; }
+static uint32_t exists_host(char *w) { char *h = win2host(w); int r = h && access(h, F_OK) == 0; free(h); return r; }
+NATIVE(shlwapi, PathFileExistsW, 1) { if (!a[0]) return 0; char *w = w2u(P(a[0])); uint32_t r = exists_host(w); free(w); return r; }
+NATIVE(shlwapi, PathFileExistsA, 1) { if (!a[0]) return 0; char *w = strdup(P(a[0])); uint32_t r = exists_host(w); free(w); return r; }

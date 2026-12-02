@@ -325,6 +325,13 @@ class Rewriter:
                 # __report_rangecheckfailure call that guards it; running on into it rejected every case of the switch
                 if m == 'call' and rva + insn.size in pe.relocs:
                     break
+                # the same with alignment padding between (llvm-mingw's libunwind: call abort; nop; the table at the
+                # next 16-byte boundary)
+                if m == 'call':
+                    q, o = rva + insn.size, pe.off(rva + insn.size)
+                    while o is not None and q - (rva + insn.size) < 16 and pe.b[o] in (0x90, 0xcc): q += 1; o += 1
+                    if q != rva + insn.size and q in pe.relocs and q % 4 == 0:
+                        break
                 rva += insn.size
         return new
 
@@ -361,6 +368,66 @@ class Rewriter:
                 self.commit(self.decode_from(c)); self.entries.add(c)
         self.prologues_found = found
 
+    def switch_tables(self):
+        """A program without relocations (Cave Story, TMNF's setup) gives no hint where its switch tables are, so their
+        cases were never decoded ("indirect branch to 0x482ebd, which has no rewritten code"). Each jmp [idx*4 + table]
+        names its table; the cases' count comes from the compare that guards it (cmp idx, imm, or a register loaded
+        with push imm; pop reg / mov reg, imm, as MSVC writes for small bounds), else the table is read while its
+        entries point into code. The entries keep their original values: the address map takes the jump to each case."""
+        pe = self.pe; done = set()
+        for _ in range(8):
+            new = set(); order = sorted(self.insns); at = {r: k for k, r in enumerate(order)}
+            for r in order:
+                i = self.insns[r]; ops = i.operands
+                if flow_mn(i.mnemonic) != 'jmp' or len(ops) != 1 or ops[0].type != X.X86_OP_MEM or r in done: continue
+                m = ops[0].mem
+                if m.base or not m.index or m.scale != 4: continue
+                tab = (m.disp & 0xffffffff) - pe.base
+                if pe.off(tab) is None: continue
+                done.add(r); bound = None; consts = {}
+                back = [self.insns[order[j]] for j in range(max(0, at[r] - 10), at[r])]
+                for j, q in enumerate(back):   # forward through the window: the last constant a register was given
+                    qo = q.operands
+                    if q.mnemonic == 'mov' and len(qo) == 2 and qo[0].type == X.X86_OP_REG and qo[1].type == X.X86_OP_IMM:
+                        consts[qo[0].reg] = qo[1].imm
+                    elif q.mnemonic == 'pop' and qo and qo[0].type == X.X86_OP_REG and j and back[j - 1].mnemonic == 'push' \
+                            and back[j - 1].operands[0].type == X.X86_OP_IMM:
+                        consts[qo[0].reg] = back[j - 1].operands[0].imm
+                    elif q.mnemonic == 'and' and len(qo) == 2 and qo[0].type == X.X86_OP_REG and qo[0].reg == m.index \
+                            and qo[1].type == X.X86_OP_IMM and 0 <= qo[1].imm < 4096:
+                        bound = qo[1].imm + 1   # memcpy's tail: jmp [eax*4 + t] after and eax, 3 (entry 0 overlaps code)
+                    elif q.mnemonic == 'cmp' and len(qo) == 2 and qo[0].type == X.X86_OP_REG and qo[0].reg == m.index:
+                        if qo[1].type == X.X86_OP_IMM: bound = qo[1].imm + 1
+                        elif qo[1].type == X.X86_OP_REG and qo[1].reg in consts: bound = consts[qo[1].reg] + 1
+                n = bound if bound and 0 < bound <= 4096 else 1024
+                for e in range(n):
+                    v = pe.u32(tab + 4 * e)
+                    if v is None or not pe.is_exec(v - pe.base):
+                        if bound: continue   # an entry for a value the guard rules out can be anything
+                        break
+                    new.add(v - pe.base)
+            # a function named only by an immediate (push offset cb / mov [x], offset cb: AssaultCube's atexit callback
+            # at 0x49d490): with no relocations it is found here, if it starts where functions start (after int3/nop
+            # padding or a ret, or 16-aligned), so a constant that happens to fall inside code is not taken
+            ends = {k + self.insns[k].size for k in order if flow_mn(self.insns[k].mnemonic) in ('ret', 'jmp')}
+            for r in order:
+                i = self.insns[r]
+                if i.mnemonic not in ('push', 'mov') or not i.operands or i.operands[-1].type != X.X86_OP_IMM: continue
+                t = (i.operands[-1].imm & 0xffffffff) - pe.base
+                if t in self.insns or t in new or not pe.is_exec(t): continue
+                o = pe.off(t - 1)
+                if o is None: continue
+                # MinGW packs a function straight after the previous one's jmp (OpenArena's qsort comparator at 0x441e3c)
+                o2 = pe.off(t)
+                head = bytes(pe.b[o2:o2 + 3]) if o2 is not None else b''
+                if pe.b[o] in (0xcc, 0x90, 0xc3) or (t & 15) == 0 or t in ends or head in (b'\x55\x89\xe5', b'\x55\x8b\xec'):
+                    new.add(t)
+            new -= set(self.entries)
+            if not new: break
+            for t in sorted(new):
+                self.entries.add(t)
+                if t not in self.insns: self.commit(self.decode_from(t))
+
     def discover(self):
         pe = self.pe
         seeds = [pe.entry_rva] + list(pe.exports.values())
@@ -369,6 +436,16 @@ class Rewriter:
             self.commit(self.decode_from(s))
         # relocation targets inside executable sections: vtables, callbacks, switch tables, push offset func
         reloc_sites = pe.relocs
+        if not reloc_sites:
+            # a program linked without relocations (Cave Story's Doukutsu.exe, fixed at 0x400000): what a relocation
+            # would have named is every aligned dword in its data that holds an address in its code (the C runtime's
+            # initializer tables, callbacks, vtables). Each is still only a candidate: the checked decode below decides.
+            reloc_sites = set()
+            for _, va, vs, rs, rp, ch in pe.sections:
+                if ch & 0x20000000 or not rs: continue
+                for r in range(va, va + min(vs or rs, rs) - 3, 4):
+                    v = pe.u32(r)
+                    if v is not None and pe.is_exec(v - pe.base): reloc_sites.add(r)
         cands = sorted({pe.u32(r) - pe.base for r in reloc_sites if pe.u32(r) is not None})
         kept = 0
         # A candidate's acceptance can depend on what is already decoded (its path merges into known code instead of
@@ -417,13 +494,23 @@ class Rewriter:
         heads, b = (b'\x55\x8b\xec', b'\x8b\xff\x55\x8b\xec', b'\x55\x89\xe5'), pe.b
         for c in list(pending):
             o = pe.off(c)
-            if o is None or not o or not any(b.startswith(h, o) for h in heads): continue
+            if o is None or not o: continue
+            # a function the compiler started without a frame pointer (Notepad++'s virtual methods: sub esp, imm32)
+            # has no recognisable head, but MSVC still pads to a 16-byte start after int3s: a relocated pointer
+            # landing exactly there is a function too
+            padded = b[o - 1] == 0xcc and c % 16 == 0
+            if not padded and not any(b.startswith(h, o) for h in heads): continue
             if not (b[o - 1] in (0xcc, 0x90, 0xc3) or o >= 3 and b[o - 3] == 0xc2): continue
             self.commit(self.decode_from(c)); self.entries.add(c); kept += 1; pending.remove(c)
             while self.pending_calls:
                 todo = sorted(self.pending_calls - set(self.insns)); self.pending_calls = set()
                 for d in todo: self.commit(self.decode_from(d)); self.entries.add(d)
         dropped = len(pending)
+        for c in sorted(self.eh_pads() - set(self.insns)):
+            self.commit(self.decode_from(c)); self.entries.add(c)
+        for c in self.eh_pads(): self.entries.add(c)
+        if not pe.relocs:
+            self.switch_tables()
         # any address a relocation points at that ended up decoded (switch-table targets, callbacks found late)
         # must be reachable through the address map
         for c in cands:
@@ -540,11 +627,110 @@ class Rewriter:
             return f'{op.imm & 0xffffffff:#x}' if op.size == 4 else f'{op.imm:#x}'
         return self.mem(op)
 
+    def eh_section(self):
+        """the module's DWARF unwind tables (MinGW and llvm-mingw programs): (rva, bytes) or None"""
+        b = self.pe.b; pe_off = struct.unpack_from('<I', b, 0x3c)[0]
+        symtab, nsym = struct.unpack_from('<II', b, pe_off + 12)
+        for name, va, vs, rs, rp, _ in self.pe.sections:
+            if name.startswith('/') and name[1:].isdigit() and symtab:   # a long name: "/n" = offset in the COFF string table
+                o = symtab + 18 * nsym + int(name[1:]); name = bytes(b[o:o + 32]).split(b'\0')[0].decode('latin1')
+            if name in ('.eh_frame', '.eh_fram') and rs: return va, bytes(b[rp:rp + min(vs or rs, rs)])
+        return None
+
+    def eh_pads(self):
+        """Landing pads named by .eh_frame's LSDAs. A C++ catch or cleanup is reached only by the unwinder jumping
+        there, never by a branch, so discovery never sees it (Luanti's catch of SettingNotFoundException)."""
+        if hasattr(self, '_eh_pads'): return self._eh_pads
+        pads = set(); self._eh_pads = pads
+        sec = self.eh_section()
+        if not sec: return pads
+        pe, base = self.pe, self.pe.base
+
+        def rd(rva, n):
+            o = pe.off(rva); return bytes(pe.b[o:o + n]) if o is not None else None
+
+        def uleb(buf, i):
+            v = sh = 0
+            while True:
+                c = buf[i]; i += 1; v |= (c & 0x7f) << sh; sh += 7
+                if c < 0x80: return v, i
+
+        def sleb(buf, i):
+            v = sh = 0
+            while True:
+                c = buf[i]; i += 1; v |= (c & 0x7f) << sh; sh += 7
+                if c < 0x80:
+                    if c & 0x40: v -= 1 << sh
+                    return v, i
+
+        def ptr(buf, i, enc, field_va):
+            """read one encoded pointer at buf[i] (field_va = its address, for pc-relative ones)"""
+            f = enc & 0x0f
+            if f == 0x01: v, j = uleb(buf, i)
+            elif f == 0x09: v, j = sleb(buf, i)
+            else:
+                n, sg = {0x00: (4, False), 0x02: (2, False), 0x03: (4, False), 0x04: (8, False),
+                         0x0a: (2, True), 0x0b: (4, True), 0x0c: (8, True)}[f]
+                v = int.from_bytes(buf[i:i + n], 'little', signed=sg); j = i + n
+            if (enc & 0x70) == 0x10: v += field_va
+            return v & 0xffffffff, j
+
+        va0, eh = sec; cies = {}; i = 0; lsdas = []
+        try:
+            while i + 8 <= len(eh):
+                ln = int.from_bytes(eh[i:i + 4], 'little')
+                if ln == 0 or ln == 0xffffffff: break
+                st = i + 4; idv = int.from_bytes(eh[st:st + 4], 'little'); end = st + ln
+                if idv == 0:                                    # CIE
+                    j = st + 4; ver = eh[j]; j += 1; k = eh.index(b'\0', j); aug = eh[j:k].decode('latin1'); j = k + 1
+                    _, j = uleb(eh, j); _, j = sleb(eh, j)
+                    if ver == 1: j += 1
+                    else: _, j = uleb(eh, j)
+                    fenc, lenc = 0, 0xff
+                    if aug.startswith('z'):
+                        _, j = uleb(eh, j)
+                        for ch in aug[1:]:
+                            if ch == 'R': fenc = eh[j]; j += 1
+                            elif ch == 'L': lenc = eh[j]; j += 1
+                            elif ch == 'P': pe_ = eh[j]; j += 1; _, j = ptr(eh, j, pe_, base + va0 + j)
+                            else: break
+                    cies[i] = (fenc, lenc, aug.startswith('z'))
+                else:                                           # FDE
+                    c = cies.get(st - idv)
+                    if c:
+                        fenc, lenc, z = c; j = st + 4
+                        pc, j = ptr(eh, j, fenc, base + va0 + j); _, j = ptr(eh, j, fenc & 0x0f, 0)
+                        if z:
+                            _, j = uleb(eh, j)
+                            if lenc != 0xff:
+                                l, j = ptr(eh, j, lenc, base + va0 + j)
+                                if l: lsdas.append((pc, l))
+                i = end
+            for pc, l in lsdas:
+                buf = rd(l - base, 4096)
+                if not buf: continue
+                j = 0; lpe = buf[j]; j += 1; lpstart = pc
+                if lpe != 0xff: lpstart, j = ptr(buf, j, lpe, l + j)
+                tte = buf[j]; j += 1
+                if tte != 0xff: _, j = uleb(buf, j)
+                cse = buf[j]; j += 1; cl, j = uleb(buf, j); cend = j + cl
+                while j < cend and j < len(buf) - 8:
+                    _, j = ptr(buf, j, cse, 0); _, j = ptr(buf, j, cse, 0); lp, j = ptr(buf, j, cse, 0); _, j = uleb(buf, j)
+                    if lp:
+                        t = (lpstart + lp - base) & 0xffffffff
+                        if pe.is_exec(t): pads.add(t)
+        except (IndexError, KeyError, ValueError):
+            pass
+        return pads
+
     def emit_insn(self, rva, insn, nxt):
         m, ops = flow_mn(insn.mnemonic), insn.operands
         self.in_lea = m == 'lea'
         out = []
         push_ret = [f'lea r11, [rip + {self.L(nxt)}]', 'lea esp, [esp - 4]', 'mov dword ptr [esp], r11d']
+        if getattr(self, 'unwinder', False):
+            # the unwinder's own frames carry original return addresses: it reads them to find its unwind tables
+            push_ret = ['lea esp, [esp - 4]', f'mov dword ptr [esp], {nxt + self.pe.base:#x}']
         if m in UNSUPPORTED:
             self.problems[f'unsupported:{m}'].append(rva)
             return ['ud2']
@@ -565,7 +751,12 @@ class Rewriter:
                 and ops[0].imm - self.pe.base not in self.insns:
             # only reachable through bytes that were never real code (data decoded after a no-return call)
             return ['ud2']
-        if m in JCC or m == 'jecxz' or (m == 'jmp' and ops[0].type == X.X86_OP_IMM):
+        if m == 'jecxz':
+            # jecxz has only an 8-bit reach, and the rewritten code between it and its target is longer than the
+            # original: hop over a full-range jump instead (MPC-HC: ld "unexpected bindingNone" for the leftover rel8)
+            k = self.L(rva)
+            return [f'jecxz {k}_t', f'jmp {k}_n', f'{k}_t:', f'jmp {self.L(ops[0].imm - self.pe.base)}', f'{k}_n:']
+        if m in JCC or (m == 'jmp' and ops[0].type == X.X86_OP_IMM):
             return [f'{m} {self.L(ops[0].imm - self.pe.base)}']
         if m == 'call':
             if ops[0].type == X.X86_OP_IMM:
@@ -579,7 +770,8 @@ class Rewriter:
             return [f'mov r11d, {self.operand(ops[0])}', 'cmp r11d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r11', f'{k}:', 'jmp r11']
         if m == 'ret':
             n = ops[0].imm if ops else 0
-            return ['mov r11d, dword ptr [esp]', f'lea esp, [esp + {4 + n}]', 'jmp r11']
+            k = self.L(rva) + '_r'
+            return ['mov r11d, dword ptr [esp]', f'lea esp, [esp + {4 + n}]', 'cmp r11d, 0xa0000000', f'jae {k}', 'call _pe2_fix_r11', f'{k}:', 'jmp r11']
         if m == 'push':
             # a segment register pushes the selector Windows gives a 32-bit program (code 0x1b, data 0x23, TEB 0x3b)
             seg = {'cs': 0x1b, 'ds': 0x23, 'es': 0x23, 'ss': 0x23, 'fs': 0x3b, 'gs': 0}.get(self.operand(ops[0]))
@@ -640,13 +832,22 @@ class Rewriter:
         w = out.write
         w('# generated by pe2mac/rewrite.py - do not edit\n.intel_syntax noprefix\n.text\n.p2align 4\n')
         order = sorted(self.insns)
+        # libunwind (llvm-mingw) captures the registers here and walks the stack by return address; this module's
+        # calls push the address of rewritten code, so the walk found no unwind table and every C++ throw ended in
+        # terminate (Luanti). pe2_guestify swaps them for the original addresses just before the capture.
+        self.unwinder = '_Unwind_RaiseException' in pe.exports
+        self.unw_hooks = {v for k, v in pe.exports.items() if self.unwinder and v in self.insns and (k.startswith('_Unwind_') or k in ('__unw_getcontext', 'unw_getcontext'))}
         for i, rva in enumerate(order):
             insn = self.insns[rva]
             nxt = rva + insn.size
             w(f'{self.L(rva)}:  # {insn.mnemonic} {insn.op_str}\n')
+            if rva in self.unw_hooks:
+                w('    call _pe2_guestify\n')   # the stack's return addresses become the original ones first
             # an immediate that is a code address (push offset func) becomes the address of the rewritten code
             self.code_imm = None
-            if insn.imm_offset and rva + insn.imm_offset in pe.relocs:
+            # never imul: a relocated imul immediate is a pointer table inside the code decoded as an instruction (opcode
+            # 0x69; never run), and imul has no register form of its third operand (Notepad++, LOVE, Luanti did not assemble)
+            if insn.imm_offset and rva + insn.imm_offset in pe.relocs and insn.mnemonic != 'imul':
                 v = pe.u32(rva + insn.imm_offset)
                 if v - pe.base in self.entries and v - pe.base in self.insns and not self.keep_original(v - pe.base):
                     self.code_imm = v
@@ -684,9 +885,16 @@ class Rewriter:
             if v is not None and v - pe.base in self.entries and v - pe.base in self.insns and not self.keep_original(v - pe.base):   # the same address as the code's immediates hold
                 w(f'    .long {r + pe.base:#x}, 0\n    .quad {self.L(v - pe.base)}\n'); nf += 1
         self.stats['fixups'] = nf
+        # return sites of a module with DWARF unwind tables: original address and rewritten code, by original address
+        # (pe2_guestify and ret map between the two)
+        rets = sorted({rva + self.insns[rva].size for rva in order if self.insns[rva].mnemonic == 'call'} & set(self.insns)) if self.eh_section() or self.unwinder else []
+        w(f'.p2align 3\n_{self.prefix}_retmap:\n')
+        for r in rets: w(f'    .long {r + pe.base:#x}, 0\n    .quad {self.L(r)}\n')
+        self.stats['return_sites'] = len(rets)
         # module descriptor the loader reads: load base, entry points (for exports), code pointers in data
         w(f'.p2align 3\n.globl _{self.prefix}_mod\n_{self.prefix}_mod:\n    .long {pe.base:#x}, {n}\n'
-          f'    .quad _{self.prefix}_entrymap\n    .quad _{self.prefix}_fixups\n    .quad {nf}\n')
+          f'    .quad _{self.prefix}_entrymap\n    .quad _{self.prefix}_fixups\n    .quad {nf}\n'
+          f'    .quad _{self.prefix}_retmap\n    .quad {len(rets)}\n')
 
 
 def main():

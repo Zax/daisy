@@ -64,6 +64,12 @@ G(GetCharABCWidthsI, int, gdc *d, uint32_t first, uint32_t n, const uint16_t *gi
 G(GetCharABCWidthsW, int, gdc *d, uint32_t a, uint32_t z, int32_t *o) { for (uint32_t c = a; c <= z; c++) { UniChar u = c; CGGlyph g; CTFontGetGlyphsForCharacters(cur(d)->ct, &u, &g, 1); abc(cur(d), g, o + 3 * (c - a)); } return 1; }
 G(GetCharABCWidthsFloatW, int, gdc *d, uint32_t a, uint32_t z, float *o) { for (uint32_t c = a; c <= z; c++) { UniChar u = c; CGGlyph g; CTFontGetGlyphsForCharacters(cur(d)->ct, &u, &g, 1); int32_t v[3]; abc(cur(d), g, v); for (int k = 0; k < 3; k++) o[3 * (c - a) + k] = v[k]; } return 1; }
 G(GetCharWidth32W, int, gdc *d, uint32_t a, uint32_t z, int32_t *o) { for (uint32_t c = a; c <= z; c++) { UniChar u = c; CGGlyph g; CTFontGetGlyphsForCharacters(cur(d)->ct, &u, &g, 1); o[c - a] = adv(cur(d), g); } return 1; }
+/* the A and older forms PuTTY calls: one code per character here, so the same widths */
+G(GetCharWidth32A, int, gdc *d, uint32_t a, uint32_t z, int32_t *o) { return w_gdi32_GetCharWidth32W(d, a, z, o); }
+G(GetCharWidthA, int, gdc *d, uint32_t a, uint32_t z, int32_t *o) { return w_gdi32_GetCharWidth32W(d, a, z, o); }
+G(GetCharWidthW, int, gdc *d, uint32_t a, uint32_t z, int32_t *o) { return w_gdi32_GetCharWidth32W(d, a, z, o); }
+G(GetCharABCWidthsFloatA, int, gdc *d, uint32_t a, uint32_t z, float *o) { return w_gdi32_GetCharABCWidthsFloatW(d, a, z, o); }
+G(GetTextExtentPointA, int, gdc *d, const char *s, int n, int32_t *o) { return w_gdi32_GetTextExtentPoint32A(d, s, n, o); }
 G(GetFontData, uint32_t, gdc *d, uint32_t tag, uint32_t off, void *o, uint32_t n) { if (!tag) return ~0u; CFDataRef t = CTFontCopyTable(cur(d)->ct, __builtin_bswap32(tag), kCTFontTableOptionNoOptions); if (!t) return ~0u; uint32_t l = (uint32_t)CFDataGetLength(t), r = ~0u; if (!o) r = l; else if (off <= l) { r = n < l - off ? n : l - off; memcpy(o, CFDataGetBytePtr(t) + off, r); } CFRelease(t); return r; }
 /* glyph shapes: metrics, grey bitmaps and outlines */
 typedef struct { uint8_t *o, *b; uint32_t n, cap, poly; int open; CGPoint p0, p; } path;
@@ -80,3 +86,64 @@ G(GetGlyphOutlineW, uint32_t, gdc *d, uint32_t ch, uint32_t fmt, uint8_t *gm, ui
 #include "draw.h"
 G(GetObjectW, int, gobj *o, int n, uint8_t *p) { if (!o || (uint64_t)o < 0x10000) return 0; if (o->kind == 4) { uint8_t l[92]; logfont(o, l); if (p) memcpy(p, l, n < 92 ? n : 92); return 92; } if (o->kind == 1) { uint8_t b[104] = {0}; int32_t v[4] = {0, o->w, abs(o->h), o->stride}; memcpy(b, v, 16); uint16_t pb[2] = {1, o->bpp}; memcpy(b + 16, pb, 4); memcpy(b + 24, &o->bits, 8); uint32_t hd[10] = {40, o->w, o->h, o->bpp << 16 | 1, 0, o->stride * abs(o->h)}; memcpy(b + 32, hd, 40); int k = n >= 104 ? 104 : 32; if (p) memcpy(p, b, n < k ? n : k); return k; } if (o->kind == 2) { uint32_t b[4] = {0, o->color, 0, 0}; if (p) memcpy(p, b, n < 16 ? n : 16); return 16; } return 0; }
 G(GetCharWidthI, int, gdc *d, uint32_t first, uint32_t n, const uint16_t *gi, int32_t *o) { for (uint32_t i = 0; i < n; i++) o[i] = adv(cur(d), gi ? gi[i] : first + i); return 1; }
+G(GetObjectA, int, gobj *o, int n, uint8_t *p) {   /* a font's LOGFONTA is LOGFONTW with a byte face name */
+    uint8_t w[92]; int r = w_gdi32_GetObjectW(o, sizeof w, w);
+    if (r != 92) return w_gdi32_GetObjectW(o, n, p);
+    if (!p) return 60;
+    uint8_t a[60]; memcpy(a, w, 28); for (int i = 0; i < 32; i++) { uint16_t c; memcpy(&c, w + 28 + 2 * i, 2); a[28 + i] = c < 128 ? (uint8_t)c : '?'; }
+    a[59] = 0; memcpy(p, a, n < 60 ? n : 60); return n < 60 ? n : 60;
+}
+/* ---- GDI+ flat API, the part SumatraPDF draws its frame with: solid fills, lines and string formats over GDI */
+typedef struct { gdc *dc; } gpg;
+typedef struct { uint32_t argb; float w; } gpb;
+static uint32_t argb_ref(uint32_t c) { return (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff); }
+W64(gdiplus, GdipAlloc, void *, uint64_t n) { return malloc(n ? n : 1); }
+W64(gdiplus, GdipFree, void, void *p) { free(p); }
+/* GDI+ bitmaps are not drawn yet: NotImplemented (6) lets the program take its plain GDI path instead of stopping */
+W64(gdiplus, GdipCreateBitmapFromScan0, int, int w, int h, int stride, int fmt, void *bits, void **o) { if (o) *o = 0; return 6; }
+W64(gdiplus, GdipGetImageGraphicsContext, int, void *img, void **o) { if (o) *o = 0; return img ? 6 : 2; }
+W64(gdiplus, GdipCreateFontFromLogfontA, int, void *dc, const void *lf, void **o) { if (o) *o = 0; return 6; }
+W64(gdiplus, GdipCreateFromHDC, int, gdc *d, gpg **o) { if (!o) return 2; gpg *g = calloc(1, sizeof *g); g->dc = d; *o = g; return 0; }
+W64(gdiplus, GdipCreateFromHWND, int, void *w, gpg **o) { if (!o) return 2; *o = calloc(1, sizeof(gpg)); return 0; }
+W64(gdiplus, GdipDeleteGraphics, int, gpg *g) { free(g); return 0; }
+W64(gdiplus, GdipGetDC, int, gpg *g, gdc **d) { if (d) *d = g ? g->dc : 0; return 0; }
+W64(gdiplus, GdipReleaseDC, int, gpg *g, gdc *d) { return 0; }
+W64(gdiplus, GdipCreateSolidFill, int, uint32_t c, gpb **o) { if (!o) return 2; gpb *b = calloc(1, sizeof *b); b->argb = c; *o = b; return 0; }
+W64(gdiplus, GdipCreatePen1, int, uint32_t c, float w, int unit, gpb **o) { if (!o) return 2; gpb *b = calloc(1, sizeof *b); b->argb = c; b->w = w; *o = b; return 0; }
+W64(gdiplus, GdipDeleteBrush, int, gpb *b) { free(b); return 0; }
+W64(gdiplus, GdipDeletePen, int, gpb *b) { free(b); return 0; }
+W64(gdiplus, GdipFillRectangleI, int, gpg *g, gpb *b, int x, int y, int w, int h) {
+    if (!g || !b || !g->dc) return 2; if ((b->argb >> 24) == 0) return 0;
+    int32_t r[4] = {x, y, x + w, y + h}; gobj *br = w_gdi32_CreateSolidBrush(argb_ref(b->argb)); w_user32_FillRect(g->dc, r, br); w_gdi32_DeleteObject(br); return 0;
+}
+W64(gdiplus, GdipFillRectangle, int, gpg *g, gpb *b, float x, float y, float w, float h) { return w_gdiplus_GdipFillRectangleI(g, b, (int)x, (int)y, (int)(w + .5f), (int)(h + .5f)); }
+W64(gdiplus, GdipDrawLineI, int, gpg *g, gpb *p, int x1, int y1, int x2, int y2) {
+    if (!g || !p || !g->dc) return 2;
+    gobj *pen = w_gdi32_CreatePen(0, p->w < 1 ? 1 : (int)(p->w + .5f), argb_ref(p->argb)), *old = w_gdi32_SelectObject(g->dc, pen);
+    w_gdi32_MoveToEx(g->dc, x1, y1, 0); w_gdi32_LineTo(g->dc, x2, y2); w_gdi32_SelectObject(g->dc, old); w_gdi32_DeleteObject(pen); return 0;
+}
+W64(gdiplus, GdipDrawRectangleI, int, gpg *g, gpb *p, int x, int y, int w, int h) {
+    w_gdiplus_GdipDrawLineI(g, p, x, y, x + w, y); w_gdiplus_GdipDrawLineI(g, p, x + w, y, x + w, y + h);
+    w_gdiplus_GdipDrawLineI(g, p, x + w, y + h, x, y + h); return w_gdiplus_GdipDrawLineI(g, p, x, y + h, x, y);
+}
+/* rendering hints change nothing GDI draws */
+W64(gdiplus, GdipSetCompositingMode, int, gpg *g, int m) { return 0; }
+W64(gdiplus, GdipSetCompositingQuality, int, gpg *g, int m) { return 0; }
+W64(gdiplus, GdipSetPageUnit, int, gpg *g, int m) { return 0; }
+W64(gdiplus, GdipSetSmoothingMode, int, gpg *g, int m) { return 0; }
+W64(gdiplus, GdipSetTextRenderingHint, int, gpg *g, int m) { return 0; }
+W64(gdiplus, GdipSetPixelOffsetMode, int, gpg *g, int m) { return 0; }
+W64(gdiplus, GdipSetInterpolationMode, int, gpg *g, int m) { return 0; }
+typedef struct { int flags, align, line, trim; } gpsf;
+W64(gdiplus, GdipStringFormatGetGenericDefault, int, gpsf **o) { static gpsf d; if (o) *o = &d; return 0; }
+W64(gdiplus, GdipStringFormatGetGenericTypographic, int, gpsf **o) { static gpsf d; if (o) *o = &d; return 0; }
+W64(gdiplus, GdipCreateStringFormat, int, int fl, uint16_t lang, gpsf **o) { if (!o) return 2; *o = calloc(1, sizeof(gpsf)); (*o)->flags = fl; return 0; }
+W64(gdiplus, GdipCloneStringFormat, int, gpsf *f, gpsf **o) { if (!o) return 2; *o = malloc(sizeof(gpsf)); if (f) **o = *f; else memset(*o, 0, sizeof(gpsf)); return 0; }
+W64(gdiplus, GdipDeleteStringFormat, int, gpsf *f) { return 0; }   /* the generic defaults are static: freeing one would break the next */
+W64(gdiplus, GdipSetStringFormatFlags, int, gpsf *f, int v) { if (f) f->flags = v; return 0; }
+W64(gdiplus, GdipSetStringFormatAlign, int, gpsf *f, int v) { if (f) f->align = v; return 0; }
+W64(gdiplus, GdipSetStringFormatLineAlign, int, gpsf *f, int v) { if (f) f->line = v; return 0; }
+W64(gdiplus, GdipSetStringFormatTrimming, int, gpsf *f, int v) { if (f) f->trim = v; return 0; }
+typedef struct { gobj *f; } gpf;
+W64(gdiplus, GdipCreateFontFromDC, int, gdc *d, gpf **o) { if (!o) return 2; gpf *f = calloc(1, sizeof *f); f->f = d ? w_gdi32_GetCurrentObject(d, 6) : 0; *o = f; return 0; }
+W64(gdiplus, GdipDeleteFont, int, gpf *f) { free(f); return 0; }

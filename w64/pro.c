@@ -1,4 +1,5 @@
 /* What command-line and desktop tools ask for beyond games: OpenMP teams, locale names, pipes, registry answers, C library pieces. */
+#include <malloc/malloc.h>
 #include "w64.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +123,7 @@ NO(advapi32, EventRegister, 0, 0) NO(advapi32, EventUnregister, 0, 0) NO(advapi3
 W64(advapi32, CryptAcquireContextW, int, void **h, void *a, void *b, uint32_t t, uint32_t f) { *h = (void *)1; return 1; }
 NO(version, GetFileVersionInfoSizeW, 1812, 0) NO(version, GetFileVersionInfoW, 1812, 0) NO(version, VerQueryValueW, 1812, 0) NO(avicap32, capGetDriverDescriptionA, 0, 0) NO(shlwapi, SHLoadIndirectString, 0, 0x80004005) NO(dwrite, DWriteCreateFactory, 0, 0x80004005) NO(d2d1, D2D1CreateFactory, 0, 0x80004005)
 NO(crypt32, CertOpenSystemStoreW, 2, 0) NO(crypt32, CertOpenStore, 2, 0) NO(crypt32, CertEnumCertificatesInStore, 2, 0) NO(crypt32, CertCloseStore, 0, 1)
-NO(gdiplus, GdiplusStartup, 0, 18)
+
 W64(ole32, CoTaskMemAlloc, void *, uint64_t n) { return malloc(n); }
 W64(rpcrt4, UuidCreate, uint32_t, uint8_t *u) { arc4random_buf(u, 16); u[7] = (u[7] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; return 0; }
 W64(psapi, GetModuleFileNameExW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { return ((WINAPI64 uint32_t (*)(void *, uint16_t *, uint32_t))w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"))(m, o, n); }
@@ -181,7 +182,7 @@ NO(imm32, ImmAssociateContextEx, 0, 1) NO(imm32, ImmGetDefaultIMEWnd, 0, 0) NO(i
 NO(ole32, OleSetClipboard, 0, 0) NO(ole32, OleGetClipboard, 0, 0x80004005) NO(ole32, OleFlushClipboard, 0, 0) NO(ole32, OleIsCurrentClipboard, 0, 1) NO(ole32, ReleaseStgMedium, 0, 0) NO(ole32, CoLockObjectExternal, 0, 0)
 W64(ole32, CoCreateGuid, uint32_t, uint8_t *u) { arc4random_buf(u, 16); u[7] = (u[7] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; return 0; }
 W64(ole32, StringFromGUID2, int, const uint8_t *g, uint16_t *o, int n) { char b[48]; uint32_t a; uint16_t c, d; memcpy(&a, g, 4); memcpy(&c, g + 4, 2); memcpy(&d, g + 6, 2); int k = snprintf(b, 48, "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", a, c, d, g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]); if (n < k + 1) return 0; n2w(b, o, n); return k + 1; }
-NO(shell32, SHGetFileInfoW, 0, 0) NO(shell32, SHGetStockIconInfo, 0, 0x80004005) NO(shell32, SHGetMalloc, 0, 0x80004005) NO(shell32, SHGetPathFromIDListW, 0, 0) NO(shell32, SHGetKnownFolderIDList, 0, 0x80070002)
+NO(shell32, SHGetFileInfoW, 0, 0) NO(shell32, SHGetStockIconInfo, 0, 0x80004005) NO(shell32, SHGetPathFromIDListW, 0, 0) NO(shell32, SHGetKnownFolderIDList, 0, 0x80070002)
 NO(wtsapi32, WTSQuerySessionInformationW, 0, 0) NO(KERNEL32, GetGeoInfoW, 0, 0) NO(KERNEL32, GetUserGeoID, 0, 244) NO(KERNEL32, FindFirstChangeNotificationW, 50, ~0ull) NO(KERNEL32, GetVolumePathNamesForVolumeNameW, 18, 0) NO(KERNEL32, GetVolumeNameForVolumeMountPointW, 18, 0) NO(KERNEL32, CheckRemoteDebuggerPresent, 0, 0) NO(KERNEL32, WTSGetActiveConsoleSessionId, 0, 1) NO(KERNEL32, GetProductInfo, 0, 0) NO(KERNEL32, SetSearchPathMode, 0, 1) NO(KERNEL32, RegisterWaitForSingleObject, 50, 0) NO(KERNEL32, UnregisterWaitEx, 0, 1) NO(KERNEL32, DisconnectNamedPipe, 0, 0)
 W64(KERNEL32, NtQueryTimerResolution, uint32_t, uint32_t *a, uint32_t *b, uint32_t *c) { *a = 156250; *b = 5000; *c = 10000; return 0; }
 NO(gdi32, SetGraphicsMode, 0, 1) NO(gdi32, SetWorldTransform, 0, 1) NO(gdi32, SetLayout, 0, 0) NO(gdi32, AddFontMemResourceEx, 0, 0) NO(gdi32, RemoveFontMemResourceEx, 0, 0) NO(gdi32, RemoveFontResourceExW, 0, 0)
@@ -199,3 +200,36 @@ NO(KERNEL32, RoGetActivationFactory, 0, 0x80040154) NO(KERNEL32, RoInitialize, 0
 W64(ole32, CoIncrementMTAUsage, uint32_t, void **c) { *c = (void *)1; return 0; }
 NO(ole32, CoDecrementMTAUsage, 0, 0)
 NO(winhttp, WinHttpGetIEProxyConfigForCurrentUser, 12180, 0) NO(winhttp, WinHttpGetDefaultProxyConfiguration, 12180, 0) NO(winhttp, WinHttpGetProxyForUrl, 12180, 0)
+
+/* GDI+ is not here (status 18, not initialized). A program that runs GDI+'s background work itself
+   (SuppressBackgroundThread) calls the hook GdiplusStartup hands back whatever the status (SumatraPDF): it gets
+   ones that do nothing rather than a null pointer. */
+W64(gdiplus, GdiplusNotificationHook, int, uint64_t *tok) { if (tok) *tok = 0; return 18; }
+W64(gdiplus, GdiplusNotificationUnhook, int, uint64_t tok) { (void)tok; return 0; }
+W64(gdiplus, GdiplusStartup, int, uint64_t *tok, const uint32_t *in, void **out) {
+    void *w64_native_fn(const char *, const char *);   /* the table's entries, which the program's code can call */
+    if (tok) *tok = 0;
+    if (out && in && in[4]) { out[0] = w64_native_fn("gdiplus.dll", "GdiplusNotificationHook"); out[1] = w64_native_fn("gdiplus.dll", "GdiplusNotificationUnhook"); }
+    return 18;
+}
+/* local security policy (7-Zip asks for the large-pages right): no policy store here, access denied like a normal user */
+W64(advapi32, LsaOpenPolicy, uint32_t, void *sys, void *attr, uint32_t acc, void **h) { if (h) *h = 0; return 0xC0000022; }
+W64(advapi32, LsaClose, uint32_t, void *h) { return 0; }
+W64(advapi32, LsaAddAccountRights, uint32_t, void *h, void *sid, void *r, uint32_t n) { return 0xC0000022; }
+W64(advapi32, LsaNtStatusToWinError, uint32_t, uint32_t s) { return s == 0xC0000022 ? 5 : s ? 317 : 0; }
+W64(advapi32, LsaFreeMemory, uint32_t, void *p) { return 0; }
+
+/* IMalloc on the task allocator: DirectX's shader compiler (in Flameshot's Qt) cannot start without one, and its
+   cleanup then crashed on the thread-local it never made */
+static WINAPI64 uint32_t im_qi(void *t, const void *iid, void **o) { if (o) *o = t; return 0; }
+static WINAPI64 uint32_t im_ref(void *t) { return 1; }
+static WINAPI64 void *im_alloc(void *t, uint64_t n) { return malloc(n ? n : 1); }
+static WINAPI64 void *im_realloc(void *t, void *p, uint64_t n) { return realloc(p, n ? n : 1); }
+static WINAPI64 void im_free(void *t, void *p) { free(p); }
+static WINAPI64 uint64_t im_size(void *t, void *p) { return p ? malloc_size(p) : (uint64_t)-1; }
+static WINAPI64 int im_did(void *t, void *p) { return -1; }
+static WINAPI64 void im_min(void *t) { }
+static void *im_vt[9] = {im_qi, im_ref, im_ref, im_alloc, im_realloc, im_free, im_size, im_did, im_min};
+static void *im_obj = im_vt;
+W64(ole32, CoGetMalloc, uint32_t, uint32_t ctx, void **o) { if (!o) return 0x80070057u; *o = &im_obj; return 0; }
+W64(shell32, SHGetMalloc, uint32_t, void **o) { if (!o) return 0x80070057u; *o = &im_obj; return 0; }

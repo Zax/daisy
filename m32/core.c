@@ -85,6 +85,9 @@ uint64_t m32_code(uint32_t orig) {
 /* runtime/glue.s (shared with the Windows runtime) asks this for an indirect branch to an original address; a Mac
    program has no window-procedure thunks, so ecx is never set */
 typedef struct { uint64_t target, ecx; } fixres;
+/* the glue looks an indirect branch up here first ((orig << 32) | new, by orig >> 2); a Mac program fills nothing in,
+   so every lookup misses and asks pe2_fix_target. It must exist: glue.s refers to it (the link failed without it). */
+uint64_t pe2_fixcache[65536] __attribute__((aligned(64)));
 fixres pe2_fix_target(uint32_t orig, uint64_t from) {
     uint64_t t = m32_code(orig);
     if (!t) { fprintf(stderr, "m32: indirect branch to %#x (from %#llx), which has no rewritten code\n", orig, (unsigned long long)from); fflush(stderr); _exit(73); }

@@ -51,6 +51,8 @@ W64(KERNEL32, GetPrivateProfileSectionNamesW, uint32_t, uint16_t *out, uint32_t 
 W64(KERNEL32, GetPrivateProfileIntW, uint32_t, const uint16_t *sec, const uint16_t *key, int def, const uint16_t *fn) {
     uint16_t b[64]; WINAPI64 uint32_t w_KERNEL32_GetPrivateProfileStringW(const uint16_t *, const uint16_t *, const uint16_t *, uint16_t *, uint32_t, const uint16_t *);
     if (!w_KERNEL32_GetPrivateProfileStringW(sec, key, 0, b, 64, fn)) return def; char a[64]; w64_wide(b, a, 64); return (uint32_t)strtol(a, 0, 0); }
+/* the old per-user settings file: win.ini, kept with the program's other .ini files (WinMerge reads it at start) */
+W64(KERNEL32, GetProfileIntW, uint32_t, const uint16_t *sec, const uint16_t *key, int def) { static const uint16_t win[] = u"win.ini"; return w_KERNEL32_GetPrivateProfileIntW(sec, key, def, win); }
 
 /* write or delete one value (val 0) or a whole section (key 0), rewriting the file through a temporary copy */
 W64(KERNEL32, WritePrivateProfileStringW, int, const uint16_t *sec, const uint16_t *key, const uint16_t *val, const uint16_t *fn) {

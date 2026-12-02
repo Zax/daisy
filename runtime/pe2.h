@@ -45,7 +45,7 @@ typedef uint32_t gp;                         /* an argument, or an address the p
 #define RDPTR(p) (*(const uint32_t *)(p))   /* a pointer field inside a program struct */
 
 typedef struct { uint32_t orig, pad; uint64_t neu; } pe2_entry;
-typedef struct { uint32_t base, count; const pe2_entry *map, *fix; uint64_t nfix; } pe2_moddesc;      /* emitted by the rewriter */
+typedef struct { uint32_t base, count; const pe2_entry *map, *fix; uint64_t nfix; const pe2_entry *ret; uint64_t nret; } pe2_moddesc;   /* emitted by the rewriter; ret = return sites (DWARF-unwound modules) */
 typedef struct { const char *name; const pe2_moddesc *desc; uint32_t size; const char *rel; } pe2_modreg;   /* emitted by the build; rel = its file below the program's folder (bin/engine.dll) */
 const char *pe2_module_rel(const char *name);   /* that path with Windows separators, or the name itself */
 

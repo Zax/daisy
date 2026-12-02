@@ -332,3 +332,9 @@ static inline uint8_t  sat_u8(int v)  { return v < 0 ? 0 : v > 255 ? 255 : (uint
 static inline int8_t   sat_s8(int v)  { return v < -128 ? -128 : v > 127 ? 127 : (int8_t)v; }
 static inline int16_t  sat_s16(int v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : (int16_t)v; }
 static inline uint16_t sat_u16(int v) { return v < 0 ? 0 : v > 65535 ? 65535 : (uint16_t)v; }
+/* roundps/pd/ss/sd: imm bit 2 = use the MXCSR rounding mode, else imm bits 0-1 (nearest even, down, up, toward zero) */
+#define sse_round(x, imm, mxcsr) _Generic((x), float: sse_roundf, double: sse_roundd)((x), (imm), (mxcsr))
+static inline float  sse_roundf(float x, int imm, uint32_t mx)  { int m = imm & 4 ? (int)(mx >> 13 & 3) : imm & 3;
+    return m == 0 ? __builtin_roundevenf(x) : m == 1 ? floorf(x) : m == 2 ? ceilf(x) : truncf(x); }
+static inline double sse_roundd(double x, int imm, uint32_t mx) { int m = imm & 4 ? (int)(mx >> 13 & 3) : imm & 3;
+    return m == 0 ? __builtin_roundeven(x) : m == 1 ? floor(x) : m == 2 ? ceil(x) : trunc(x); }

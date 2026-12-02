@@ -1091,3 +1091,11 @@ NATIVE(imm32, ImmEscapeW, 4) { return 0; }
 NATIVE(imm32, ImmNotifyIME, 4) { return 0; }
 NATIVE(imm32, ImmSetCandidateWindow, 2) { return 0; }
 NATIVE(imm32, ImmSetCompositionStringW, 6) { return 0; }
+
+/* SHGetFileInfo(SHGFI_SYSICONINDEX) returns the system image list as its result, and programs hand that straight to a
+   list view (7-Zip's file manager crashed reading through the 1 it got). One empty list per size, made once. */
+uint32_t pe2_sys_imagelist(int small) {
+    static void *l[2]; NFN(WINAPI64 void *(*)(int, int, uint32_t, int, int), mk, "comctl32.dll", "ImageList_Create");
+    int s = small ? 16 : 32; if (!l[!!small] && mk) l[!!small] = mk(s, s, 0x21, 4, 4);   /* ILC_COLOR32 | ILC_MASK */
+    return (uint32_t)(uintptr_t)l[!!small];
+}
