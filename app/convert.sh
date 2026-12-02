@@ -198,6 +198,9 @@ if [ -d "$MA/Contents/MacOS" ]; then
             case " $ar " in *" x86_64 "*|*" arm64 "*) has64=1; continue;; esac
             case " $ar " in *" i386 "*) ;; *) continue;; esac
             any32=1; thin="$B/thin"; case "$ar" in i386) cp "$x" "$thin";; *) lipo -thin i386 "$x" -o "$thin" || continue;; esac
+            # only programs (Mach-O file type 2): a library beside the program (Firefox keeps a 14 MB XUL there) is
+            # not a program to try, and rewriting it only to find no main took over half an hour
+            [ "$(od -An -tu4 -j12 -N4 "$thin" | tr -d ' ')" = 2 ] || continue
             echo "STAGE Rewriting $(basename "$x")"; echo "PROGRESS 15"
             if [ $pass = sdl ]; then
                 M32_REQUIRE_SDL=1 MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build_m32.py" "$thin" "$B/o" >> "$B/build.log" 2>&1 && [ -x "$B/o/program" ] && { ok=1; break 2; }
