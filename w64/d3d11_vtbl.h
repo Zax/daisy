@@ -150,6 +150,7 @@ static const struct { const char *iface; const char *const *m; } vt_all[] = {
   {"IDXGISwapChain3", (const char *const[]){"QueryInterface","AddRef","Release","SetPrivateData","SetPrivateDataInterface","GetPrivateData","GetParent","GetDevice","Present","GetBuffer","SetFullscreenState","GetFullscreenState","GetDesc","ResizeBuffers","ResizeTarget","GetContainingOutput","GetFrameStatistics","GetLastPresentCount","GetDesc1","GetFullscreenDesc","GetHwnd","GetCoreWindow","Present1","IsTemporaryMonoSupported","GetRestrictToOutput","SetBackgroundColor","GetBackgroundColor","SetRotation","GetRotation","SetSourceSize","GetSourceSize","SetMaximumFrameLatency","GetMaximumFrameLatency","GetFrameLatencyWaitableObject","SetMatrixTransform","GetMatrixTransform","GetCurrentBackBufferIndex","CheckColorSpaceSupport","SetColorSpace1","ResizeBuffers1",0}},
   {"IDXGISwapChain4", (const char *const[]){"QueryInterface","AddRef","Release","SetPrivateData","SetPrivateDataInterface","GetPrivateData","GetParent","GetDevice","Present","GetBuffer","SetFullscreenState","GetFullscreenState","GetDesc","ResizeBuffers","ResizeTarget","GetContainingOutput","GetFrameStatistics","GetLastPresentCount","GetDesc1","GetFullscreenDesc","GetHwnd","GetCoreWindow","Present1","IsTemporaryMonoSupported","GetRestrictToOutput","SetBackgroundColor","GetBackgroundColor","SetRotation","GetRotation","SetSourceSize","GetSourceSize","SetMaximumFrameLatency","GetMaximumFrameLatency","GetFrameLatencyWaitableObject","SetMatrixTransform","GetMatrixTransform","GetCurrentBackBufferIndex","CheckColorSpaceSupport","SetColorSpace1","ResizeBuffers1","SetHDRMetaData",0}},
   {"IDXGISwapChainMedia", (const char *const[]){"QueryInterface","AddRef","Release","GetFrameStatisticsMedia","SetPresentDuration","CheckPresentDurationSupport",0}},
+  {"ID3D10Blob", (const char *const[]){"QueryInterface","AddRef","Release","GetBufferPointer","GetBufferSize",0}},
 };
 static const struct { const char *name; uint8_t g[16]; } iids[] = {
   {"IUnknown", {0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46}},
@@ -303,4 +304,5 @@ static const struct { const char *name; uint8_t g[16]; } iids[] = {
   {"ID3D12GraphicsCommandList5", {89,8,5,85,36,64,76,71,135,245,100,114,234,238,68,234}},
   {"ID3D12GraphicsCommandList6", {144,120,130,195,72,229,250,76,150,207,86,137,169,55,15,128}},
   {"ID3D12GraphicsCommandList7", {35,18,23,221,97,139,105,71,144,227,22,12,205,228,226,193}},
+  {"ID3D10Blob", {8,251,165,139,149,81,226,64,172,88,13,152,156,58,1,2}},
 };

@@ -595,3 +595,38 @@ M(ID3D11DepthStencilState, GetDesc, void, obj *v, uint32_t *d) { memcpy(d, v->st
 #include "d3d12.h"
 int is12(void *dev) { return dev && ((t12 *)dev)->kind == T_QUEUE; }
 void *sw12_buf(obj *s, uint32_t i) { sw12 *w = s->priv; if (i >= w->n) return 0; t_addref(w->b[i]); return w->b[i]; }
+
+/* D3DCompile: HLSL source compiled at run time (OBS builds every effect this way). The app carries the vkd3d-shader
+   compiler (LGPL, Wine's HLSL compiler; Contents/Helpers/hlslc, added by convert.sh when the program imports
+   d3dcompiler), which writes the same DXBC the existing shader path turns into Metal. The result is an ID3DBlob;
+   a failure returns the compiler's messages as the error blob, as Windows does. */
+UNK(ID3D10Blob)
+M(ID3D10Blob, GetBufferPointer, void *, obj *t) { return t->shadow; }
+M(ID3D10Blob, GetBufferSize, uint64_t, obj *t) { return t->size; }
+static obj *blob(const void *p, size_t n) { obj *o = mk(0, "ID3D10Blob", 0); o->shadow = malloc(n ? n : 1); if (n) memcpy(o->shadow, p, n); o->size = (uint32_t)n; return o; }
+static char *slurp(const char *f, size_t *n) { FILE *h = fopen(f, "rb"); if (!h) return 0; fseek(h, 0, SEEK_END); long z = ftell(h); fseek(h, 0, SEEK_SET); char *b = malloc(z > 0 ? z : 1); *n = z > 0 && fread(b, 1, z, h) == (size_t)z ? (size_t)z : 0; fclose(h); return b; }
+typedef struct { const char *name, *def; } shmacro;
+static WINAPI64 uint32_t d3dcompile(const void *src, uint64_t n, const char *srcname, const shmacro *defs, void *inc, const char *entry, const char *target, uint32_t f1, uint32_t f2, obj **code, obj **errs) {
+    if (code) *code = 0; if (errs) *errs = 0; if (!src || !target) return 0x80070057;
+    static char tool[1024]; if (!tool[0]) snprintf(tool, sizeof tool, "%s/Contents/Helpers/hlslc", [NSBundle mainBundle].bundlePath.fileSystemRepresentation);
+    char dir[256]; if (!confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) strcpy(dir, "/tmp/");
+    static int seq; char in[400], out[400], log[400]; int k = __sync_add_and_fetch(&seq, 1);
+    snprintf(in, sizeof in, "%sdaisy-hlsl-%d-%d.hlsl", dir, getpid(), k); snprintf(out, sizeof out, "%s.dxbc", in); snprintf(log, sizeof log, "%s.log", in);
+    FILE *h = fopen(in, "wb"); if (!h) return 0x80004005;
+    for (const shmacro *d = defs; d && d->name; d++) fprintf(h, "#define %s %s\n", d->name, d->def ? d->def : "1");
+    fwrite(src, 1, n, h); fclose(h);
+    /* Direct3D 9 feature levels of a shader model 4 profile (vs_4_0_level_9_3) compile as plain shader model 4 */
+    char prof[32]; snprintf(prof, sizeof prof, "%s", target); char *lv = strstr(prof, "_level_"); if (lv) *lv = 0;
+    char *argv[] = {tool, "-x", "hlsl", "-b", "dxbc-tpf", "-p", prof, "-e", (char *)(entry ? entry : "main"), "-o", out, in, 0};
+    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_addopen(&fa, 2, log, O_WRONLY | O_CREAT | O_TRUNC, 0600); posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    pid_t pid; int st = -1; extern char **environ;
+    if (posix_spawn(&pid, tool, &fa, 0, argv, environ) == 0) while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    posix_spawn_file_actions_destroy(&fa);
+    size_t on = 0, ln = 0; char *ob = WIFEXITED(st) && !WEXITSTATUS(st) ? slurp(out, &on) : 0; char *lb = slurp(log, &ln);
+    unlink(in); unlink(out); unlink(log);
+    if (ob && on) { if (code) *code = blob(ob, on); else free(ob); if (errs && lb && ln) *errs = blob(lb, ln + 1); free(lb); return 0; }
+    free(ob); fprintf(stderr, "d3d11: D3DCompile %s (%s) failed: %.*s\n", entry ? entry : "main", target, (int)(ln < 400 ? ln : 400), lb ? lb : "no compiler");
+    if (errs) { const char *m = lb && ln ? lb : "DAISY: the HLSL compiler (Contents/Helpers/hlslc) is missing"; *errs = blob(m, strlen(m) + 1); }
+    free(lb); return 0x80004005; }
+/* every D3DCompiler version a program may ask for by name (OBS tries 49 down to 33) */
+W64ADDR(d3dcompiler_47, D3DCompile, d3dcompile) W64ADDR(d3dcompiler_46, D3DCompile, d3dcompile) W64ADDR(d3dcompiler_43, D3DCompile, d3dcompile)
