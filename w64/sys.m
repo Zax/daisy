@@ -30,6 +30,8 @@ WM(waveOutGetNumDevs, uint32_t, void) { return 1; }
 WM(waveOutGetDevCapsW, uint32_t, uint64_t d, uint8_t *o, uint32_t n) { uint8_t c[132] = {0}; n2w("Mac sound", (uint16_t *)(c + 8), 32); uint32_t f = 0xfffff; memcpy(c + 72, &f, 4); c[76] = 2; memcpy(o, c, n < 132 ? n : 132); return 0; }
 WM(waveOutGetErrorTextW, uint32_t, uint32_t e, uint16_t *o, uint32_t n) { n2w("sound error", o, n); return 0; }
 WM(waveInGetNumDevs, uint32_t, void) { return 0; }
+WM(waveOutMessage, uint32_t, uint64_t d, uint32_t m, uint64_t a, uint64_t b) { return 8; }   /* MMSYSERR_NOTSUPPORTED */
+WM(waveInMessage, uint32_t, uint64_t d, uint32_t m, uint64_t a, uint64_t b) { return 8; }
 WM(timeBeginPeriod, uint32_t, uint32_t p) { return 0; }
 WM(timeEndPeriod, uint32_t, uint32_t p) { return 0; }
 WM(timeGetTime, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
@@ -43,6 +45,8 @@ W64(bcrypt, BCryptGenRandom, uint32_t, void *h, void *p, uint32_t n, uint32_t f)
 static void appdata(void) { char p[1024]; if (w64_hpath("C:\\daisy\\AppData", p, 1024)) mkdir(p, 0755); }
 W64(shell32, SHGetFolderPathA, uint32_t, void *w, int id, void *t, uint32_t f, char *o) { appdata(); strcpy(o, "C:\\daisy\\AppData"); return 0; }
 W64(shell32, SHGetFolderPathW, uint32_t, void *w, int id, void *t, uint32_t f, uint16_t *o) { appdata(); n2w("C:\\daisy\\AppData", o, 260); return 0; }
+W64(shell32, SHGetSpecialFolderPathW, int, void *w, uint16_t *o, int id, int mk) { return w_shell32_SHGetFolderPathW(w, id, 0, 0, o) == 0; }
+W64(shell32, SHGetSpecialFolderPathA, int, void *w, char *o, int id, int mk) { return w_shell32_SHGetFolderPathA(w, id, 0, 0, o) == 0; }
 W64(shell32, CommandLineToArgvW, uint16_t **, const uint16_t *c, int *n) { uint16_t **v = calloc(66, 8); int k = 0; while (*c && k < 64) { while (*c == ' ') c++; if (!*c) break; int q = 0; uint16_t *o = malloc(2 * 1024), *p = o; while (*c && (q || *c != ' ') && p - o < 1023) { if (*c == '"') q = !q; else *p++ = *c; c++; } *p = 0; v[k++] = o; } *n = k; return v; }
 W64(shell32, DragAcceptFiles, void, void *w, int a) {}
 W64(shlwapi, PathFileExistsW, int, const uint16_t *w) { char b[1024], p[1024]; int ok = w64_wide(w, b, 1024) && w64_hpath(b, p, 1024) && !access(p, F_OK); if (!ok) *(uint32_t *)(w64_teb() + 0x68) = 2; return ok; }

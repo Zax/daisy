@@ -341,3 +341,16 @@ W64(SHLWAPI, StrCSpnA, int, const char *s, const char *set) { return (int)strcsp
 W64(SHLWAPI, StrIsIntlEqualA, int, int cs, const char *a, const char *b, int n) { return n < 0 ? (cs ? strcmp(a, b) : strcasecmp(a, b)) == 0 : (cs ? strncmp(a, b, n) : strncasecmp(a, b, n)) == 0; }
 W64(SHLWAPI, StrIsIntlEqualW, int, int cs, const uint16_t *a, const uint16_t *b, int n) {
     for (int i = 0; n < 0 || i < n; i++) { uint16_t x = a[i], y = b[i]; if (!cs) { if (x >= 'A' && x <= 'Z') x += 32; if (y >= 'A' && y <= 'Z') y += 32; } if (x != y) return 0; if (!x) return 1; } return 1; }
+
+/* called by the test set's programs (12-02): a definite answer, each as Windows gives it when the thing is not there */
+FAIL(advapi32, LookupAccountNameW, 1332)          /* ERROR_NONE_MAPPED: no such account (Flameshot) */
+FAIL(advapi32, OpenSCManagerW, 5)                 /* access denied: no service manager to open (OBS) */
+W64(advapi32, RegOpenCurrentUser, int, uint32_t a, uint64_t *h) { if (!h) return 87; *h = 0x80000001; return 0; }   /* HKEY_CURRENT_USER */
+K(IsValidLanguageGroup, int, uint32_t g, uint32_t f) { return g >= 1 && g <= 17; }
+W64(secur32, AcquireCredentialsHandleW, uint32_t, void *a, void *b, uint32_t c, void *d, void *e, void *f, void *g, void *h, void *i) { return 0x80090305; }   /* SEC_E_SECPKG_NOT_FOUND */
+W64(secur32, AcquireCredentialsHandleA, uint32_t, void *a, void *b, uint32_t c, void *d, void *e, void *f, void *g, void *h, void *i) { return 0x80090305; }
+/* the kernel display interface: no adapter to open (OBS asks for its GPU's details and goes on without them) */
+W64(gdi32, D3DKMTOpenAdapterFromLuid, uint32_t, void *p) { return 0xC00000BB; }   /* STATUS_NOT_SUPPORTED */
+W64(gdi32, D3DKMTQueryAdapterInfo, uint32_t, void *p) { return 0xC00000BB; }
+W64(gdi32, D3DKMTCloseAdapter, uint32_t, void *p) { return 0; }
+W64(gdi32, D3DKMTSetProcessSchedulingPriorityClass, uint32_t, void *h, int c) { return 0; }

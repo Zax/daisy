@@ -728,6 +728,7 @@ C(_invoke_watson, void, const uint16_t *e, const uint16_t *f, const uint16_t *fi
 /* rounding stays to-nearest (see _controlfp): a request for another mode fails, as the C standard allows */
 C(fegetround, int, void) { return 0; }
 C(fesetround, int, int r) { return r == 0 ? 0 : 1; }
+C(_control87, uint32_t, uint32_t v, uint32_t m) { return (m & 0x300) && (v & 0x300) ? 0x9001f : w_msvcrt__controlfp(v, m); }
 C(_controlfp_s, int, uint32_t *cur, uint32_t v, uint32_t m) { if (cur) *cur = 0x9001f; return (m & 0x300) && (v & 0x300) ? 22 : 0; }
 C(_statusfp, uint32_t, void) { uint32_t m; STMXCSR(m); uint32_t o = m & 63; return (o & 1 ? 0x10 : 0) | (o & 4 ? 8 : 0) | (o & 8 ? 4 : 0) | (o & 16 ? 2 : 0) | (o & 32 ? 1 : 0); }
 C(_resetstkoflw, int, void) { return 1; }

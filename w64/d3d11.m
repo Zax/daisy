@@ -574,7 +574,7 @@ M(IDXGISwapChain, GetLastPresentCount, uint32_t, obj *s, uint32_t *n) { *n = 0; 
 M(IDXGISwapChain1, GetFullscreenDesc, uint32_t, obj *s, uint32_t *d) { uint32_t v[5] = {60, 1, 1, 0, 1}; memcpy(d, v, 20); return 0; }
 M(IDXGISwapChain1, IsTemporaryMonoSupported, int, obj *s) { return 0; }
 M(IDXGIDevice1, GetMaximumFrameLatency, uint32_t, obj *t, uint32_t *n) { *n = 3; return 0; }
-W64ADDR(IDXGIDevice1, SetGPUThreadPriority_, c_zero)
+W64ADDR(IDXGIDevice1, SetGPUThreadPriority, c_zero)
 M(IDXGIDevice1, GetGPUThreadPriority, uint32_t, obj *t, int *n) { *n = 0; return 0; }
 W64(dxgi, CreateDXGIFactory2, uint32_t, uint32_t fl, const void *iid, obj **o) { *o = fac(); return 0; }
 W64(dxgi, DXGIGetDebugInterface1, uint32_t, uint32_t fl, const void *iid, void **o) { *o = 0; return E_NOINTERFACE; }

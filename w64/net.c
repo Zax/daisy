@@ -25,13 +25,20 @@ static int rc(int r) { if (r < 0) g_e = mape(errno); return r; }
 static int toM(const uint8_t *w, int n, struct sockaddr_storage *o) { memset(o, 0, sizeof *o); if (!w || n < 2 || n > 128) return 0; uint16_t f; memcpy(&f, w, 2); memcpy((uint8_t *)o + 2, w + 2, n - 2); o->ss_family = f == 23 ? AF_INET6 : f; int l = f == 23 ? 28 : 16; o->ss_len = l; return l; }
 static void toW(const struct sockaddr_storage *m, socklen_t l, uint8_t *w, int *n) { if (!w || !n) return; uint16_t f = m->ss_family == AF_INET6 ? 23 : m->ss_family; int k = l; if (k > *n) k = *n; if (k > 2) memcpy(w + 2, (uint8_t *)m + 2, k - 2); if (k >= 2) memcpy(w, &f, 2); *n = l; }
 /* events on sockets: one watcher looks at every socket a program asked about */
-static struct { int fd; uint64_t ev; uint32_t want, armed, got; int conn, lis; } g_s[256]; static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
+static struct { int fd; uint64_t ev; uint32_t want, armed, got; int conn, lis; uint64_t hw; uint32_t msg; } g_s[256]; static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static int slot(int fd, int mk) { int f = -1; for (int i = 0; i < 256; i++) { if (g_s[i].fd == fd + 1) return i; if (!g_s[i].fd && f < 0) f = i; } if (mk && f >= 0) { memset(&g_s[f], 0, sizeof g_s[f]); g_s[f].fd = fd + 1; return f; } return -1; }
 static void *watch(void *x) { w64_thread_attach(); WINAPI64 int (*set)(uint64_t) = w64_native_fn("KERNEL32.dll", "SetEvent");
-    for (;;) { struct pollfd p[256]; int ix[256], n = 0; pthread_mutex_lock(&g_m); for (int i = 0; i < 256; i++) if (g_s[i].fd && g_s[i].ev && g_s[i].armed) { p[n].fd = g_s[i].fd - 1; p[n].events = (g_s[i].armed & 0x29 ? POLLIN : 0) | (g_s[i].armed & 0x12 ? POLLOUT : 0); p[n].revents = 0; ix[n++] = i; } pthread_mutex_unlock(&g_m);
+    WINAPI64 int (*post)(uint64_t, uint32_t, uint64_t, int64_t) = w64_native_fn("user32.dll", "PostMessageW");
+    struct { uint64_t hw, s; uint32_t msg; int64_t lp; } pq[64]; int np = 0;
+    for (;;) { struct pollfd p[256]; int ix[256], n = 0; pthread_mutex_lock(&g_m); for (int i = 0; i < 256; i++) if (g_s[i].fd && (g_s[i].ev || g_s[i].hw) && g_s[i].armed) { p[n].fd = g_s[i].fd - 1; p[n].events = (g_s[i].armed & 0x29 ? POLLIN : 0) | (g_s[i].armed & 0x12 ? POLLOUT : 0); p[n].revents = 0; ix[n++] = i; } pthread_mutex_unlock(&g_m);
         if (!n) { usleep(2000); continue; } poll(p, n, 10);
         pthread_mutex_lock(&g_m); for (int k = 0; k < n; k++) { int i = ix[k]; if (g_s[i].fd != p[k].fd + 1) continue; uint32_t g = 0; if (p[k].revents & (POLLIN | POLLHUP)) g |= 0x29; if (p[k].revents & POLLOUT) g |= g_s[i].conn ? 0x12 : 2; if (p[k].revents & (POLLERR | POLLHUP)) g |= g_s[i].conn ? 0x10 : 0x20;
-            if (g & 0x20 && !(p[k].revents & (POLLHUP | POLLERR))) { char c; if (g_s[i].lis || recv(p[k].fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) != 0) g &= ~0x20; } if (!g_s[i].lis) g &= ~8; else g &= ~1; g &= g_s[i].armed; if (g) { g_s[i].got |= g; g_s[i].armed &= ~g; if (g & 0x10) g_s[i].conn = 0; set(g_s[i].ev); } } pthread_mutex_unlock(&g_m); }
+            if (g & 0x20 && !(p[k].revents & (POLLHUP | POLLERR))) { char c; if (g_s[i].lis || recv(p[k].fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) != 0) g &= ~0x20; } if (!g_s[i].lis) g &= ~8; else g &= ~1; g &= g_s[i].armed; if (g) { g_s[i].got |= g; g_s[i].armed &= ~g; if (g & 0x10) g_s[i].conn = 0;
+                if (g_s[i].hw && np < 64) { int x = 0; socklen_t xl = 4; if (g & 0x30) getsockopt(p[k].fd, SOL_SOCKET, SO_ERROR, &x, &xl);
+                    for (uint32_t b = 1; b <= 0x20; b <<= 1) if (g & b && np < 64) { pq[np].hw = g_s[i].hw; pq[np].msg = g_s[i].msg; pq[np].s = (uint64_t)p[k].fd + 0x100; pq[np++].lp = b | (b & 0x30 && x ? (uint32_t)mape(x) << 16 : 0); } }
+                else if (g_s[i].ev) set(g_s[i].ev); } } pthread_mutex_unlock(&g_m);
+        /* WSAAsyncSelect: one message per event, posted outside the lock (the window's thread may be in a socket call) */
+        for (int q = 0; q < np; q++) post(pq[q].hw, pq[q].msg, pq[q].s, pq[q].lp); np = 0; }
     return 0; }
 static void rearm(int fd, uint32_t b) { pthread_mutex_lock(&g_m); int i = slot(fd, 0); if (i >= 0) g_s[i].armed |= b & g_s[i].want; pthread_mutex_unlock(&g_m); }
 #define WS(n, r, ...) W64(wsock32, n, r, __VA_ARGS__)
@@ -85,31 +92,13 @@ WS(WSASetEvent, int, uint64_t e) { return (int)K1("SetEvent", e, 0, 0, 0, 0); }
 WS(WSAResetEvent, int, uint64_t e) { return (int)K1("ResetEvent", e, 0, 0, 0, 0); }
 WS(WSAWaitForMultipleEvents, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { return (uint32_t)K1("WaitForMultipleObjects", n, (uint64_t)h, all, ms, 0); }
 WS(WSAEventSelect, int, uint64_t s, uint64_t ev, uint32_t mask) { static int on; pthread_mutex_lock(&g_m); if (!on) { on = 1; pthread_t t; pthread_create(&t, 0, watch, 0); } int i = slot(FD(s), 1); if (i >= 0) { g_s[i].ev = mask ? ev : 0; g_s[i].want = mask; g_s[i].armed = mask & ~(g_s[i].conn ? 0 : 0x10); g_s[i].got = 0; } pthread_mutex_unlock(&g_m); int f = fcntl(FD(s), F_GETFL); fcntl(FD(s), F_SETFL, f | O_NONBLOCK); return i < 0 ? -1 : 0; }
-WS(WSAEnumNetworkEvents, int, uint64_t s, uint64_t ev, uint32_t *o) { memset(o, 0, 44); pthread_mutex_lock(&g_m); int i = slot(FD(s), 0); if (i >= 0) { o[0] = g_s[i].got; g_s[i].got = 0; if (o[0] & 0x10) { int x = 0; socklen_t k = 4; getsockopt(FD(s), SOL_SOCKET, SO_ERROR, &x, &k); if (x) o[1 + 4] = mape(x); } } pthread_mutex_unlock(&g_m); if (ev) K1("ResetEvent", ev, 0, 0, 0, 0); return 0; }
-WS(htons, uint16_t, uint16_t v) { return __builtin_bswap16(v); }
-WS(ntohs, uint16_t, uint16_t v) { return __builtin_bswap16(v); }
-WS(htonl, uint32_t, uint32_t v) { return __builtin_bswap32(v); }
-WS(ntohl, uint32_t, uint32_t v) { return __builtin_bswap32(v); }
-WS(inet_addr, uint32_t, const char *s) { return inet_addr(s); }
-WS(inet_ntoa, char *, uint32_t a) { struct in_addr i = {a}; return inet_ntoa(i); }
-WS(inet_pton, int, int f, const char *s, void *o) { return inet_pton(f == 23 ? AF_INET6 : f, s, o); }
-WS(inet_ntop, const char *, int f, const void *a, char *o, uint64_t n) { return inet_ntop(f == 23 ? AF_INET6 : f, a, o, (socklen_t)n); }
-/* the fixed name GetComputerName gives, never the Mac's own: games log it and send it to servers */
-WS(gethostname, int, char *o, int n) { if (!o || n < 4) { g_e = 10014; return -1; } strcpy(o, "MAC"); return 0; }
-typedef struct { char *name, **al; int16_t ty, len; char **ad; } whost;
-static whost *hst(struct hostent *h) { static __thread whost w; if (!h) { g_e = 11001; return 0; } w.name = h->h_name; w.al = h->h_aliases; w.ty = h->h_addrtype == AF_INET6 ? 23 : h->h_addrtype; w.len = h->h_length; w.ad = h->h_addr_list; return &w; }
-WS(gethostbyname, whost *, const char *n) { if (w64_offline && n && strcmp(n, "localhost")) { g_e = 11001; return 0; } return hst(gethostbyname(n)); }
-WS(gethostbyaddr, whost *, const void *a, int n, int t) { if (w64_offline) { g_e = 11001; return 0; } return hst(gethostbyaddr(a, n, t == 23 ? AF_INET6 : t)); }
-typedef struct wai { int fl, fam, ty, pr; uint64_t len; char *cn; uint8_t *ad; struct wai *next; } wai;
-static int eai(int r) { return !r ? 0 : r == EAI_AGAIN ? 11002 : r == EAI_FAMILY ? 10047 : r == EAI_SERVICE ? 10109 : r == EAI_BADFLAGS ? 10022 : 11001; }
-WS(getaddrinfo, int, const char *n, const char *s, const wai *h, wai **o) { if (w64_offline && n && strcmp(n, "localhost")) { struct in_addr i4; struct in6_addr i6; if (!(inet_pton(AF_INET, n, &i4) == 1 && (ntohl(i4.s_addr) >> 24) == 127) && !(inet_pton(AF_INET6, n, &i6) == 1 && IN6_IS_ADDR_LOOPBACK(&i6))) return 11001; } struct addrinfo q = {0}, *r = 0; if (h) { q.ai_flags = h->fl & 7; q.ai_family = h->fam == 23 ? AF_INET6 : h->fam; q.ai_socktype = h->ty; q.ai_protocol = h->pr; } *o = 0; int e = getaddrinfo(n, s, h ? &q : 0, &r); if (e) return g_e = eai(e); wai **t = o; for (struct addrinfo *a = r; a; a = a->ai_next) { if (a->ai_family != AF_INET && a->ai_family != AF_INET6) continue; wai *w = calloc(1, sizeof *w + 128); w->fam = a->ai_family == AF_INET6 ? 23 : 2; w->ty = a->ai_socktype; w->pr = a->ai_protocol; w->ad = (uint8_t *)(w + 1); int k = 128; toW((void *)a->ai_addr, a->ai_addrlen, w->ad, &k); w->len = k; if (a->ai_canonname) w->cn = strdup(a->ai_canonname); *t = w; t = &w->next; } freeaddrinfo(r); return 0; }
-WS(freeaddrinfo, void, wai *a) { while (a) { wai *n = a->next; free(a->cn); free(a); a = n; } }
-WS(getnameinfo, int, const uint8_t *a, int n, char *h, uint32_t hn, char *s, uint32_t sn, int f) { if (w64_offline && away(a)) f |= 2; struct sockaddr_storage m; int l = toM(a, n, &m); int g = (f & 1 ? NI_NOFQDN : 0) | (f & 2 ? NI_NUMERICHOST : 0) | (f & 4 ? NI_NAMEREQD : 0) | (f & 8 ? NI_NUMERICSERV : 0) | (f & 16 ? NI_DGRAM : 0); return eai(getnameinfo((void *)&m, l, h, hn, s, sn, g)); }
-typedef struct { char *n, **al, *pr; int16_t port; } wserv;   /* 64-bit order: name, aliases, proto, port */
-WS(getservbyname, void *, const char *n, const char *p) { struct servent *s = getservbyname(n, p); static __thread wserv w; if (!s) { g_e = 11004; return 0; } w.n = s->s_name; w.al = s->s_aliases; w.pr = s->s_proto; w.port = s->s_port; return &w; }
-W64(iphlpapi, if_nametoindex, uint32_t, const char *n) { return if_nametoindex(n); }
-W64(iphlpapi, GetAdaptersInfo, uint32_t, void *o, uint32_t *n) { return 232; }
-W64(iphlpapi, GetAdaptersAddresses, uint32_t, uint32_t f, uint32_t g, void *r, void *o, uint32_t *n) { return 232; }
-/* the old numbered names */
-const char *w64_ws_ord(int n) { static const struct { int n; const char *s; } t[] = {{1, "accept"}, {2, "bind"}, {3, "closesocket"}, {4, "connect"}, {5, "getpeername"}, {6, "getsockname"}, {7, "getsockopt"}, {8, "htonl"}, {9, "htons"}, {10, "ioctlsocket"}, {11, "inet_addr"}, {12, "inet_ntoa"}, {13, "listen"}, {14, "ntohl"}, {15, "ntohs"}, {16, "recv"}, {17, "recvfrom"}, {18, "select"}, {19, "send"}, {20, "sendto"}, {21, "setsockopt"}, {22, "shutdown"}, {23, "socket"}, {51, "gethostbyaddr"}, {52, "gethostbyname"}, {55, "getservbyname"}, {57, "gethostname"}, {111, "WSAGetLastError"}, {112, "WSASetLastError"}, {113, "WSACancelBlockingCall"}, {115, "WSAStartup"}, {116, "WSACleanup"}, {151, "__WSAFDIsSet"}}; for (unsigned i = 0; i < sizeof t / sizeof *t; i++) if (t[i].n == n) return t[i].s; return 0; }
-const char *w64_ole_ord(int n) { switch (n) { case 2: return "SysAllocString"; case 4: return "SysAllocStringLen"; case 6: return "SysFreeString"; case 7: return "SysStringLen"; case 8: return "VariantInit"; case 9: return "VariantClear"; case 10: return "VariantCopy"; case 149: return "SysStringByteLen"; case 150: return "SysAllocStringByteLen"; case 3: return "SysReAllocString"; case 5: return "SysReAllocStringLen"; case 11: return "VariantCopyInd"; case 12: return "VariantChangeType"; case 15: return "SafeArrayCreate"; case 16: return "SafeArrayDestroy"; case 17: return "SafeArrayGetDim"; case 18: return "SafeArrayGetElemsize"; case 19: return "SafeArrayGetUBound"; case 20: return "SafeArrayGetLBound"; case 21: return "SafeArrayLock"; case 22: return "SafeArrayUnlock"; case 23: return "SafeArrayAccessData"; case 24: return "SafeArrayUnaccessData"; case 25: return "SafeArrayGetElement"; case 26: return "SafeArrayPutElement"; case 40: return "SafeArrayRedim"; case 94: return "VarDateFromStr"; case 148: return "SafeArrayPtrOfIndex"; case 161: return "LoadTypeLib"; case 162: return "LoadRegTypeLib"; case 163: return "RegisterTypeLib"; case 184: return "SystemTimeToVariantTime"; case 185: return "VariantTimeToSystemTime"; case 186: return "UnRegisterTypeLib"; case 200: return "GetErrorInfo"; case 201: return "SetErrorInfo"; case 202: return "CreateErrorInfo"; case 277: return "VarUI4FromStr"; } return 0; }   /* numbers from the Windows oleaut32 export table */
+/* Qt's socket notifiers (and older programs): the same watcher, a window message for each event instead of an event
+   object. The socket becomes non-blocking, as on Windows. */
+WS(WSAAsyncSelect, int, uint64_t s, uint64_t hw, uint32_t msg, int32_t mask) { static int on; pthread_mutex_lock(&g_m); if (!on) { on = 1; pthread_t t; pthread_create(&t, 0, watch, 0); }
+    int i = slot(FD(s), 1); if (i >= 0) { g_s[i].ev = 0; g_s[i].hw = mask ? hw : 0; g_s[i].msg = msg; g_s[i].want = (uint32_t)mask; g_s[i].armed = (uint32_t)mask & ~(g_s[i].conn ? 0 : 0x10); g_s[i].got = 0; } pthread_mutex_unlock(&g_m);
+    int f = fcntl(FD(s), F_GETFL); fcntl(FD(s), F_SETFL, f | O_NONBLOCK); return i < 0 ? -1 : 0; }
+WS(WSAConnect, int, uint64_t s, const uint8_t *a, int n, void *cd, void *ce, void *sq, void *gq) { return w_wsock32_connect(s, a, n); }
+WS(WSANtohl, int, uint64_t s, uint32_t v, uint32_t *o) { if (!o) { g_e = 10014; return -1; } *o = ntohl(v); return 0; }
+WS(WSANtohs, int, uint64_t s, uint16_t v, uint16_t *o) { if (!o) { g_e = 10014; return -1; } *o = ntohs(v); return 0; }
+WS(WSAHtonl, int, uint64_t s, uint32_t v, uint32_t *o) { if (!o) { g_e = 10014; return -1; } *o = htonl(v); return 0; }
+WS(WSAHtons, int, uint64_t s, uint16_t v, uint16_t *o) { if (!o) { g_e = 10014; return -1; } *o = htons(v); return 0; }

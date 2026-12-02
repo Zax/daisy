@@ -184,7 +184,9 @@ B(BCryptSetProperty, void *h, void *p, void *v, uint32_t n, uint32_t f) { return
 /* ---- desktop pieces: no theme engine, no printers, no sessions */
 NO(uxtheme, IsThemeActive, 0, 0) NO(uxtheme, OpenThemeData, 0, 0) NO(uxtheme, SetWindowTheme, 0, 0) NO(uxtheme, SetWindowThemeAttribute, 0, 0) NO(uxtheme, GetThemeSysFont, 0, 0x80004005) NO(uxtheme, GetThemeColor, 0, 0x80004005) NO(uxtheme, IsAppThemed, 0, 0)
 NO(dwmapi, DwmDefWindowProc, 0, 0) NO(dwmapi, DwmEnableBlurBehindWindow, 0, 0x80004005) NO(dwmapi, DwmExtendFrameIntoClientArea, 0, 0x80004005) NO(dwmapi, DwmGetWindowAttribute, 0, 0x80004005) NO(dwmapi, DwmSetWindowAttribute, 0, 0x80004005)
-W64(dwmapi, DwmIsCompositionEnabled, uint32_t, int *o) { *o = 1; return 0; }
+/* composition reads as off, as on the 32-bit layer: a program that sees it on removes the Windows caption and draws
+   its own title bar in the client area (WinMerge 64 drew a second title row under the Mac one) */
+W64(dwmapi, DwmIsCompositionEnabled, uint32_t, int *o) { if (o) *o = 0; return 0; }
 NO(advapi32, DuplicateToken, 5, 0) NO(advapi32, GetNamedSecurityInfoW, 0, 5) NO(advapi32, GetEffectiveRightsFromAclW, 0, 5) NO(advapi32, BuildTrusteeWithSidW, 0, 0) NO(advapi32, AccessCheck, 5, 0) NO(advapi32, FreeSid, 0, 0) NO(advapi32, GetLengthSid, 0, 0)
 NO(imm32, ImmAssociateContextEx, 0, 1) NO(imm32, ImmGetDefaultIMEWnd, 0, 0) NO(imm32, ImmGetOpenStatus, 0, 0) NO(imm32, ImmGetVirtualKey, 0, 0)
 NO(ole32, OleSetClipboard, 0, 0) NO(ole32, OleGetClipboard, 0, 0x80004005) NO(ole32, OleFlushClipboard, 0, 0) NO(ole32, OleIsCurrentClipboard, 0, 1) NO(ole32, ReleaseStgMedium, 0, 0) NO(ole32, CoLockObjectExternal, 0, 0)
