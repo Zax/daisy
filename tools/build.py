@@ -48,7 +48,7 @@ def one_a64(job):
     if os.path.exists(o) and os.path.exists(d + '.base') and open(d + '.base').read() == hex(base) and os.path.getmtime(o) > newest:
         return f'{os.path.basename(path)}: up to date (arm64)'
     if os.path.exists(o): os.remove(o)          # a stale object from an older lift must not be linked
-    r = subprocess.run([sys.executable, '-I', lf, path, pfx, d, '--base', hex(base)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, '-I', '-B', lf, path, pfx, d, '--base', hex(base)], capture_output=True, text=True)
     if r.returncode:
         return f'LIFT FAILED {path}\n{r.stderr[-3000:]}'
     cs = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith(pfx + '_') and f.endswith('.c'))
@@ -74,7 +74,7 @@ def one(job):
     if os.path.exists(out + '.o') and os.path.exists(out + '.base') and open(out + '.base').read() == hex(base) + os.environ.get('DAISY_ORIGINAL_CODE_PTRS', '') \
             and os.path.getmtime(out + '.o') > max(os.path.getmtime(rw), os.path.getmtime(path)):
         return f'{os.path.basename(path)}: up to date'
-    r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'pe2mac', 'rewrite.py'), path, pfx, s, '--base', hex(base)],
+    r = subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'pe2mac', 'rewrite.py'), path, pfx, s, '--base', hex(base)],
                        capture_output=True, text=True)
     if r.returncode:
         if os.path.exists(out + '.o'): os.remove(out + '.o')   # a stale object from an older rewrite must not be linked
@@ -187,7 +187,7 @@ def gui_mode(paths):
 def steam_ok(jobs):
     """a Steam game gets the bridge; its tables are made on this Mac from Valve's own download (tools/steam_sdk.py)"""
     if not any(os.path.basename(j[0]).lower() == 'steam_api.dll' for j in jobs): return False
-    r = subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'tools', 'steam_sdk.py'), HERE], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, '-I', '-B', '-B', os.path.join(HERE, 'tools', 'steam_sdk.py'), HERE], capture_output=True, text=True)
     print('steam bridge:', (r.stdout.strip() or r.stderr.strip() or 'FAILED: no answer').splitlines()[-1])
     return r.returncode == 0
 
@@ -353,7 +353,7 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
         for k, f in enumerate(srcs):
             if os.path.basename(f) in ('gui32.m', 'gui32_font.m', 'gui32_more.m', 'gui32_wapi.m', 'w32glue.m'):
                 o = os.path.join(outdir, 'a64inv_' + os.path.basename(f))
-                r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'tools', 'a64thunks.py'), '--invokers', f, o, '-I', rt] + defs, capture_output=True, text=True)
+                r = subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'tools', 'a64thunks.py'), '--invokers', f, o, '-I', rt] + defs, capture_output=True, text=True)
                 if r.returncode: return r
                 print(r.stdout.strip().splitlines()[0] if r.stdout.strip() else f'{f}: no invokers')
                 srcs[k] = o

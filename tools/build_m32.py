@@ -17,7 +17,7 @@ for k, path in enumerate(images):
     slide = 0
     if min(va for _, va, _, _, _ in MachO(path).segments) < 0x1000:
         slide, next_base = next_base, next_base + 0x1000000
-    r = subprocess.run([sys.executable, '-I', H + '/pe2mac/macho32.py', path, f'm{k}', f'{out}/m{k}.s'] + (['--slide', hex(slide)] if slide else []), capture_output=True, text=True)
+    r = subprocess.run([sys.executable, '-I', '-B', H + '/pe2mac/macho32.py', path, f'm{k}', f'{out}/m{k}.s'] + (['--slide', hex(slide)] if slide else []), capture_output=True, text=True)
     print(r.stdout.strip() or r.stderr.strip())
     if r.returncode: sys.exit(1)
     if k == 0 and plugin:

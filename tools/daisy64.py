@@ -19,7 +19,7 @@ if ARCH == 'universal':
     args = list(sys.argv[1:]); i = args.index('--arch') if '--arch' in args else None
     if i is not None: del args[i:i + 2]
     for a in ('x86_64', 'arm64'):
-        r = subprocess.run([sys.executable, '-I', '-B', os.path.abspath(__file__)] + args + ['--arch', a], env=dict(os.environ, DAISY_OUT=L))
+        r = subprocess.run([sys.executable, '-I', '-B', '-B', os.path.abspath(__file__)] + args + ['--arch', a], env=dict(os.environ, DAISY_OUT=L))
         if r.returncode: sys.exit(f'daisy64: the {a} half failed')
         os.replace(f'{L}/bin', f'{L}/bin.{a}')
     r = subprocess.run(['lipo', '-create', '-output', f'{L}/bin', f'{L}/bin.x86_64', f'{L}/bin.arm64'], capture_output=True, text=True)
@@ -151,7 +151,7 @@ else:
 skip |= {'steamclient64.dll', 'steamclient.dll'}   # Steam's client is the bridge (w64/steam64.m), never the game's copy
 _steam = 'steam_api64.dll' in {f.lower() for f in os.listdir(folder)}
 if _steam:   # the bridge's tables are made on this Mac from Valve's own download (tools/steam_sdk.py), never shipped
-    _r = subprocess.run([sys.executable, '-I', '-B', H + '/tools/steam_sdk.py', H], capture_output=True, text=True)
+    _r = subprocess.run([sys.executable, '-I', '-B', '-B', H + '/tools/steam_sdk.py', H], capture_output=True, text=True)
     print('steam bridge:', (_r.stdout.strip() or _r.stderr.strip() or 'FAILED: no answer').splitlines()[-1]); _steam = _r.returncode == 0
     if _steam:
         for _o in ('steam_gen.h', 'steam_structs.h'): shutil.copy(H + '/w64/' + _o, B + '/src/w64/' + _o)
@@ -159,13 +159,13 @@ if not _steam: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Ste
 shutil.copytree(H + '/m32/shim', B + '/src/m32/shim')   # the plug-in protocol the window layer's plug-in editor uses (w64/plugwin.h)
 if opt('--post'): shutil.copy(H + '/tests/d3d11/post.m', B + '/src/post.m')
 sh = opt('--shaders'); res = B + '/Resources'; os.makedirs(res)
-if sh and any(f.endswith('.dxbc') for f in os.listdir(sh)): subprocess.run([sys.executable, '-I', H + '/tools/build_dx11lib.py', sh, res], check=True)
+if sh and any(f.endswith('.dxbc') for f in os.listdir(sh)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_dx11lib.py', sh, res], check=True)
 d9 = sh and os.path.join(sh, 'd3d9')   # Direct3D 9 shaders the program asked for (recipes) -> their own library
-if d9 and os.path.isdir(d9) and any(f.endswith('.recipe') for f in os.listdir(d9)): subprocess.run([sys.executable, '-I', H + '/tools/build_shaderlib.py', d9, res + '/shaders9.metallib'], check=True)
+if d9 and os.path.isdir(d9) and any(f.endswith('.recipe') for f in os.listdir(d9)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_shaderlib.py', d9, res + '/shaders9.metallib'], check=True)
 sc = opt('--sc')   # Direct3D 12: requests saved by a learning run -> converted shaders
 if sc and os.path.isdir(sc):
     # a shader that cannot be built is reported and left out; the program still builds and draws everything else
-    g = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsmerge.py'), sc])
+    g = subprocess.run([sys.executable, '-I', '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsmerge.py'), sc])
     c = subprocess.run([os.environ.get('DAISY_CONV12', os.path.join(DATA, 'dxilconv/conv12')), sc, sc + '/out'])
     if g.returncode or c.returncode: print(f'shaders: merge rc={g.returncode}, convert rc={c.returncode}; some recorded shaders were not built')
     if os.path.isdir(sc + '/out'): shutil.copytree(sc + '/out', res + '/sc', dirs_exist_ok=True); print('shaders: %d converted' % len([f for f in os.listdir(sc + '/out') if f.endswith('.metallib')]))
@@ -199,7 +199,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         # each runtime source becomes its arm64 entry points plus itself (tools/a64thunks.py); lifted code is compiled too
         def thunks(f):
             o = f.rsplit('.', 1); o = o[0] + '.a64.' + o[1]
-            r = subprocess.run([sys.executable, '-I', H + '/tools/a64thunks.py', f, o, '-I', 'src', '-I', 'src/w64'], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, '-I', '-B', H + '/tools/a64thunks.py', f, o, '-I', 'src', '-I', 'src/w64'], capture_output=True, text=True)
             return f, o, r
         with cf.ThreadPoolExecutor(JOBS) as ex:
             gen = list(ex.map(thunks, [f for f in srcs if f.endswith(('.c', '.m')) and not f.endswith('a64glue.c')]))

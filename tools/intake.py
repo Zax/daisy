@@ -12,7 +12,7 @@ def inno_head(g, n=32 << 20):
 def unpack(f, d, depth=0):
     os.makedirs(d, exist_ok=True); head = open(f, 'rb').read(4 << 20)
     if b'Inno Setup' in open(f, 'rb').read():
-        r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'inno.py'), f, d], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, '-I', '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'inno.py'), f, d], capture_output=True, text=True)
         if not r.returncode: return
         # not one after all: a self-extracting archive that stores an Inno installer uncompressed also holds the
         # text (TrackMania Nations Forever), so the general unpackers below get their turn
