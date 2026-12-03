@@ -85,6 +85,9 @@ order = [f for f in order if f != exe.lower()]; seen.discard(exe.lower()); visit
 # 0x180000000-0xac0000000 and the range 64 GB-448 GB is reserved by the system (an mmap hint there is moved), so an
 # arm64 build puts them at 1 TB, which is free; x86-64 keeps 8 GB.
 base = 0x200000000 if ARCH == 'x86_64' else 0x10000000000
+# compiles at once: one per core, but no more than one per 2 GB of memory - a big lifted file takes about 1 GB to
+# compile, and one per core on a 16 GB Mac with 10 cores would swap
+JOBS = int(os.environ.get('DAISY_JOBS') or 0) or max(1, min(os.cpu_count() or 4, os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (2 << 30)))
 def progress(stage, done, total): print('@P %s %.4f' % (stage, min(1.0, done / total) if total else 1.0), flush=True)   # read by app/convert.sh for the progress bar
 _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
 def a64_module(path, pfx, b):
@@ -198,7 +201,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
             o = f.rsplit('.', 1); o = o[0] + '.a64.' + o[1]
             r = subprocess.run([sys.executable, '-I', H + '/tools/a64thunks.py', f, o, '-I', 'src', '-I', 'src/w64'], capture_output=True, text=True)
             return f, o, r
-        with cf.ThreadPoolExecutor(int(os.environ.get('DAISY_JOBS') or 0) or os.cpu_count() or 4) as ex:
+        with cf.ThreadPoolExecutor(JOBS) as ex:
             gen = list(ex.map(thunks, [f for f in srcs if f.endswith(('.c', '.m')) and not f.endswith('a64glue.c')]))
         if any(r.returncode for _, _, r in gen): print('\n'.join((r.stdout + r.stderr).strip() for _, _, r in gen if r.returncode)); sys.exit('arm64 entry points could not all be made')
         print('arm64 entry points:', sum(int(r.stdout.split()[1]) for _, _, r in gen if r.stdout.split()[1:2] and r.stdout.split()[1].isdigit()))
@@ -212,7 +215,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         x = ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'] if '_a64/' in f else []
         return subprocess.run(cc + x + [f, '-o', 'obj/' + f.replace('/', '_') + '.o'], capture_output=True, text=True)
     stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
-    with cf.ThreadPoolExecutor(int(os.environ.get('DAISY_JOBS') or 0) or os.cpu_count() or 4) as ex:
+    with cf.ThreadPoolExecutor(JOBS) as ex:
         for f, r in zip(srcs, ex.map(one, srcs)):
             sdone += os.path.getsize(f); progress('compile', sdone, stot)
             if r.returncode: bad += [l for l in (r.stdout + r.stderr).splitlines() if 'error' in l][:5] or [f'{f}: compile failed']
