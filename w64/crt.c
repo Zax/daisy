@@ -209,7 +209,7 @@ C(_localtime64, void *, const int64_t *t) { time_t v = *t; return localtime(&v);
 C(_mktime64, int64_t, struct tm *t) { struct tm k = {0}; memcpy(&k, t, 36); int64_t r = mktime(&k); memcpy(t, &k, 36); return r; }
 C(strftime, uint64_t, char *o, uint64_t n, const char *f, const struct tm *t) { struct tm k = {0}; memcpy(&k, t, 36); return strftime(o, n, f, &k); }
 C(strerror, char *, int e) { return strerror(e); }
-C(tmpnam, char *, char *b) { static char s[32]; char *o = b ? b : s; strcpy(o, "/tmp/w64XXXXXX"); int d = mkstemp(o); if (d >= 0) close(d); return o; }
+C(tmpnam, char *, char *b) { static char s[200]; char *o = b ? b : s; snprintf(o, b ? 260 : sizeof s, "%sw64XXXXXX", w64_tmpdir()); int d = mkstemp(o); if (d >= 0) close(d); return o; }
 C(_strdup, char *, const char *s) { return strdup(s); }
 C(_stricmp, int, const char *a, const char *b) { return strcasecmp(a, b); }
 C(strcpy_s, int, char *d, uint64_t n, const char *s) { if (strlen(s) >= n) { if (n) *d = 0; return 34; } strcpy(d, s); return 0; }
@@ -749,7 +749,7 @@ C(_get_tzname, int, size_t *n, char *o, size_t cap, int i) { tzset(); const char
 C(_timespec64_get, int, int64_t *ts, int base) { struct timespec t; if (base != 1 || clock_gettime(CLOCK_REALTIME, &t)) return 0; ts[0] = t.tv_sec; ts[1] = t.tv_nsec; return 1; }   /* struct _timespec64 { time64 seconds; long nanoseconds } */
 C(_wperror, void, const uint16_t *s) { char b[512]; perror(s ? wn_(s, b, 512) : 0); }
 C(_putws, int, const uint16_t *s) { char b[4096]; fputs(wn_(s, b, 4096), stdout); fputc('\n', stdout); return 0; }
-C(_tempnam, char *, const char *d, const char *p) { char *r; asprintf(&r, "%s/%sXXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", p ? p : ""); int fd = mkstemp(r); if (fd < 0) { free(r); return 0; } close(fd); unlink(r); return r; }
+C(_tempnam, char *, const char *d, const char *p) { char *r; asprintf(&r, "%s%sXXXXXX", w64_tmpdir(), p ? p : ""); int fd = mkstemp(r); if (fd < 0) { free(r); return 0; } close(fd); unlink(r); return r; }
 /* multibyte strings are UTF-8 here: a byte-wise search is right for every ASCII character */
 C(_mbschr, unsigned char *, const unsigned char *s, unsigned int c) { return (unsigned char *)strchr((const char *)s, (int)c); }
 C(_mbsnbcmp, int, const unsigned char *a, const unsigned char *b, size_t n) { return strncmp((const char *)a, (const char *)b, n); }

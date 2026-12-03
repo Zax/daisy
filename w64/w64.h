@@ -41,4 +41,5 @@ void  w64_init(void);                       /* once, main thread */
 void  w64_thread_attach(void);              /* each thread, before it runs Windows code */
 int   w64_load(const w64_mod *m);           /* bind imports, TLS, DllMain; 0 on success */
 void *w64_export(const w64_mod *m, const char *name);
+const char *w64_tmpdir(void);              /* this user's own temporary folder, ends in '/' */
 uint8_t *w64_teb(void);

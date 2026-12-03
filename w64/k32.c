@@ -119,7 +119,7 @@ K(GetFileInformationByHandleEx, int, uint64_t h, int c, uint8_t *o, uint32_t n) 
 K(SetConsoleCtrlHandler, int, void *f, int a) { return 1; }
 K(SetPriorityClass, int, void *p, uint32_t c) { return 1; }
 K(FormatMessageA, uint32_t, uint32_t f, void *s, uint32_t e, uint32_t l, char *b, uint32_t n, void *a) { return f & 0x100 ? 0 : snprintf(b, n, "Windows error %u", e); }
-K(GetTempPathA, uint32_t, uint32_t n, char *b) { return snprintf(b, n, "/tmp/"); }
+K(GetTempPathA, uint32_t, uint32_t n, char *b) { return snprintf(b, n, "%s", w64_tmpdir()); }
 K(MultiByteToWideChar, int, uint32_t cp, uint32_t fl, const uint8_t *s, int n, uint16_t *o, int cap) {
     int k = 0; if (n < 0) n = (int)strlen((char *)s) + 1;
     for (int i = 0; i < n;) { uint32_t c = s[i++]; int x = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0; if (x) { c &= 0x3f >> x; while (x-- && i < n) c = c << 6 | (s[i++] & 63); }
@@ -247,7 +247,7 @@ K(SetFilePointer, uint32_t, uint64_t h, int32_t lo, int32_t *hi, uint32_t m) { i
 K(SetFilePointerEx, int, uint64_t h, int64_t o, int64_t *n, uint32_t m) { off_t r = lseek(FD(h), o, m); if (r < 0) { err(131); return 0; } if (n) *n = r; return 1; }
 K(DeleteFileW, int, const uint16_t *n) { char b[1024], p[1024]; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s) bad path\n", n ? b : "(null)"); return 0; } int r = unlink(p); if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s -> %s) = %d errno %d\n", b, p, r, r ? errno : 0); if (r) { herr(); return 0; } return 1; }
 typedef struct { int kind, fd; uint64_t size; uint32_t prot; } mapobj;
-static uint64_t cmap(uint64_t h, uint32_t p, uint64_t n) { mapobj *o = calloc(1, sizeof *o); o->kind = 5; o->prot = p & 0xff; if (h == ~0ull) { char t[] = "/tmp/w64mapXXXXXX"; o->fd = mkstemp(t); unlink(t); if (ftruncate(o->fd, n)) { close(o->fd); free(o); err(8); return 0; } } else { struct stat s; o->fd = dup(FD(h)); fstat(o->fd, &s); if (!n) n = s.st_size; else if (n > (uint64_t)s.st_size && p == 4 && ftruncate(o->fd, n)) { herr(); return 0; } if (!n) { close(o->fd); free(o); err(1006); return 0; } } o->size = n; err(0); return (uint64_t)o; }
+static uint64_t cmap(uint64_t h, uint32_t p, uint64_t n) { mapobj *o = calloc(1, sizeof *o); o->kind = 5; o->prot = p & 0xff; if (h == ~0ull) { char t[200]; snprintf(t, sizeof t, "%sw64mapXXXXXX", w64_tmpdir()); o->fd = mkstemp(t); unlink(t); if (ftruncate(o->fd, n)) { close(o->fd); free(o); err(8); return 0; } } else { struct stat s; o->fd = dup(FD(h)); fstat(o->fd, &s); if (!n) n = s.st_size; else if (n > (uint64_t)s.st_size && p == 4 && ftruncate(o->fd, n)) { herr(); return 0; } if (!n) { close(o->fd); free(o); err(1006); return 0; } } o->size = n; err(0); return (uint64_t)o; }
 K(CreateFileMappingA, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 K(CreateFileMappingW, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 static struct { void *p; uint64_t n; } g_mv[1024]; static pthread_mutex_t g_mvm = PTHREAD_MUTEX_INITIALIZER;
@@ -297,13 +297,17 @@ typedef struct { int on, lfd, gen; char key[24]; } pipeinst;          /* on: 1 s
 static pipeinst g_pp[0x10000 - 0x100]; static pthread_mutex_t g_ppm = PTHREAD_MUTEX_INITIALIZER;
 static struct { char key[24]; int fd, refs; } g_pl[64];               /* one listening socket per pipe name */
 static int pipe_is(int fd) { return fd >= 0 && fd < 0x10000 - 0x100 && g_pp[fd].on; }
+/* the per-user temporary folder (mode 0700, owned by this user), never the shared /tmp: another user on the Mac
+   could otherwise read a program's temporary files, plant a file or link under the name it is about to use, or bind
+   a pipe's name first and serve, or read, what the program sends through it. Ends in a slash. */
+const char *w64_tmpdir(void) {
+    static char dir[160]; if (!dir[0] && !confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) snprintf(dir, sizeof dir, "%s/", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    return dir;
+}
 static void pipe_addr(const char *nm, struct sockaddr_un *a, char *key) {
     uint64_t h = 0xcbf29ce484222325ull; for (const char *q = nm; *q; q++) { int c = *q == '/' ? '\\' : tolower((unsigned char)*q); h ^= (uint8_t)c; h *= 0x100000001b3ull; }
     snprintf(key, 24, "%016llx", (unsigned long long)h);
-    /* the per-user temporary folder (mode 0700, owned by this user), not the shared /tmp: another user on the Mac
-       could otherwise bind a pipe's name first and serve, or read, what the program sends through it */
-    static char dir[160]; if (!dir[0] && !confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) snprintf(dir, sizeof dir, "%s/", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
-    memset(a, 0, sizeof *a); a->sun_family = AF_UNIX; snprintf(a->sun_path, sizeof a->sun_path, "%sdaisy-pipe-%s", dir, key);
+    memset(a, 0, sizeof *a); a->sun_family = AF_UNIX; snprintf(a->sun_path, sizeof a->sun_path, "%sdaisy-pipe-%s", w64_tmpdir(), key);
 }
 static int pipe_try(const struct sockaddr_un *a) {
     int t = socket(AF_UNIX, SOCK_STREAM, 0); if (t < 0) return -1;

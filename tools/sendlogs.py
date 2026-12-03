@@ -21,7 +21,12 @@ def sh(*a):
     except Exception as e: return f'({e.__class__.__name__})'
 
 
-NAMES = sorted({w for w in (USER, sh('/usr/sbin/scutil', '--get', 'ComputerName'), sh('/usr/sbin/scutil', '--get', 'LocalHostName'),
+def full_name():   # the account's full name ("First Last"), and each part of it on its own
+    try:
+        import pwd; g = pwd.getpwuid(os.getuid()).pw_gecos.split(',')[0].strip()
+    except Exception: return []
+    return [g] + g.split() if g else []
+NAMES = sorted({w for w in (USER, *full_name(), sh('/usr/sbin/scutil', '--get', 'ComputerName'), sh('/usr/sbin/scutil', '--get', 'LocalHostName'),
                             sh('/bin/hostname').split('.')[0]) if w and len(w) > 2 and not w.startswith('(')}, key=len, reverse=True)
 DEVICE_KEYS = re.compile(r'(?im)^(.*(?:crash ?reporter ?key|incident ?identifier|sleep/wake uuid|beta ?identifier|deviceIdentifier)\W+).*$')
 
@@ -63,7 +68,9 @@ def system(version):
 
 
 def main():
-    version, notes, contact = (sys.argv[1:] + ['', '', ''])[:3]
+    # exactly what the Send logs button passes, so a mistyped or unknown option never sends anything
+    if len(sys.argv) != 4 or sys.argv[1].startswith('-'): print('FAILED: usage: sendlogs.py <app version> <notes> <contact>'); return 2
+    version, notes, contact = sys.argv[1:4]
     fs = files()
     if not fs: print('FAILED: there are no DAISY logs yet. Convert something first, then send.'); return 1
     buf = io.BytesIO()
