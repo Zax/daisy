@@ -481,7 +481,7 @@ static WINAPI64 uint32_t d_parent(obj *t, const void *iid, obj **o) { *o = fac()
 W64ADDR(IDXGIDevice1, GetAdapter, d_adapter) W64ADDR(IDXGIAdapter1, GetParent, d_parent) W64ADDR(IDXGIDevice1, SetMaximumFrameLatency, c_zero)
 /* ---- swap chain: the back buffer is an ordinary texture, copied to the window's drawable by Present */
 NSView *w64_view(void *);
-struct t12; static uint32_t present12(obj *s, uint32_t sync, uint32_t fl); static void sw12_make(obj *s, struct t12 *q, uint32_t n); static void swbufs(obj *s); static void *sw12_buf(obj *s, uint32_t i); static int is12(void *dev);
+struct t12; static uint32_t present12(obj *s, uint32_t sync, uint32_t fl); static void sw12_make(obj *s, struct t12 *q, uint32_t n); static void swbufs(obj *s); static void sw12_count(obj *s, uint32_t n); static void *sw12_buf(obj *s, uint32_t i); static int is12(void *dev);
 /* a 0 width or height means "the window's size". Take the size the program gave its window first: the Mac view may not
    be laid out yet and must not be read off the main thread. A 0 x 0 back buffer made SDL drop Direct3D 11 in 3 of 4
    ScummVM starts. Never 0: a later ResizeBuffers brings the real size. */
@@ -504,7 +504,7 @@ M(IDXGIFactory1, CreateSwapChain, uint32_t, obj *t, void *dev, const uint32_t *d
 W64(d3d11, D3D11CreateDeviceAndSwapChain, uint32_t, void *ad, uint32_t ty, void *sw, uint32_t fl, const uint32_t *lv, uint32_t nl, uint32_t sdk, const uint32_t *sd, obj **sc, obj **dev, uint32_t *flo, obj **ctx) { @autoreleasepool { uint32_t r = w_d3d11_D3D11CreateDevice(ad, ty, sw, fl, lv, nl, sdk, dev, flo, ctx); if (!r && sd && sc) *sc = mkswap(sd); return r; } }
 M(IDXGISwapChain, GetBuffer, uint32_t, obj *s, uint32_t i, const void *iid, obj **o) { if (s->priv) { *o = sw12_buf(s, i); return *o ? 0 : E_INVALIDARG; } *o = s->back; c_addref(s->back); return 0; }
 M(IDXGISwapChain, GetDesc, uint32_t, obj *s, uint32_t *d) { memcpy(d, s->st, 72); return 0; }
-M(IDXGISwapChain, ResizeBuffers, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl) { end_enc(); swsize(*(void **)(s->st + 12), &w, &h); s->st[0] = w; s->st[1] = h; if (f) s->st[4] = f; if (s->priv) { s->layer.drawableSize = CGSizeMake(w, h); swbufs(s); return 0; } c_release(s->back); s->layer.drawableSize = CGSizeMake(w, h); return mktex(2, w, h, 1, 1, 1, s->st[4], 1, 0, 0x28, 0, 0, 0, &s->back); }
+M(IDXGISwapChain, ResizeBuffers, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl) { end_enc(); swsize(*(void **)(s->st + 12), &w, &h); s->st[0] = w; s->st[1] = h; if (f) s->st[4] = f; if (s->priv) { s->layer.drawableSize = CGSizeMake(w, h); sw12_count(s, n); swbufs(s); return 0; } c_release(s->back); s->layer.drawableSize = CGSizeMake(w, h); return mktex(2, w, h, 1, 1, 1, s->st[4], 1, 0, 0x28, 0, 0, 0, &s->back); }
 W64ADDR(IDXGISwapChain, ResizeTarget, c_zero) W64ADDR(IDXGISwapChain, SetFullscreenState, c_zero)
 M(IDXGISwapChain, GetFullscreenState, uint32_t, obj *s, int *f, obj **t) { if (f) *f = 0; if (t) *t = 0; return 0; }
 static id<MTLRenderPipelineState> g_blitp;
@@ -541,7 +541,7 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { if (s
     flush(0); return 0; } }
 
 /* 11.1 and DXGI 1.2 */
-M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[8]); return 0; } }
+M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[7]); return 0; } }
 M(IDXGIFactory2, IsWindowedStereoEnabled, int, obj *t) { return 0; }
 M(IDXGISwapChain1, GetDesc1, uint32_t, obj *s, uint32_t *d) { uint32_t v[12] = {s->st[0], s->st[1], s->st[4], 0, 1, 0, s->st[9], s->st[10], 0, s->st[15], 0, s->st[16]}; memcpy(d, v, 48); return 0; }
 M(IDXGISwapChain1, Present1, uint32_t, obj *s, uint32_t sync, uint32_t fl, void *p) { return w_IDXGISwapChain_Present(s, sync, fl); }
