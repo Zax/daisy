@@ -251,15 +251,25 @@ void a64_trap(cpu_t *c, greg_t a, int kind) {
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, a, c->r[4]);
     w64_raise(x, k, 0, 0, 0);
 }
+/* AVX, AVX2, FMA, BMI1 and BMI2 are offered only when every lifted image lifted every VEX instruction it holds: the
+   lifter marks one that did not, and a program would take its AVX path into an instruction that traps */
+static int a64_avx(void) {
+    if (!app_a64) return 0;
+    for (const a64_reg *r = app_a64; r->m; r++) if (r->code && r->code->novex) return 0;
+    return 1;
+}
 void a64_cpuid(cpu_t *c) {
     /* what the lifter implements: SSE and SSE2 (with cmpxchg16b, popcnt and lzcnt, which it lifts too) */
     uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
-    if (leaf == 0) { a = 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
+    int avx = a64_avx();
+    if (leaf == 0) { a = avx ? 7 : 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
     /* edx: fpu tsc cx8 cmov fxsr sse sse2. NOT mmx (bit 23): the lifter has no MMX registers, and SDL2 picks its MMX
        blitters when the bit is set (NXEngine on arm64 stopped at the first emms) */
     /* ecx: sse3 (0), ssse3 (9), cx16 (13), sse4.1 (19), popcnt (23). Not sse4.2 (20): pcmpestri/pcmpistri are not lifted yet
        (crc32 and pcmpgtq are). tests/arm64/certify.py proves every one of these against x86 */
-    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26; }
+    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
+        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28; }   /* fma xsave osxsave avx (xgetbv answers 7) */
+    else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
     else if (leaf == 0x80000000) a = 0x80000001;
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
     c->r[0] = a; c->r[3] = b; c->r[1] = cx; c->r[2] = d;

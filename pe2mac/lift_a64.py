@@ -70,11 +70,39 @@ class Reg:
         self.name, self.size = name, size
 
 
+class XV(Reg):
+    """a vector operand given as C: one 128-bit half of a ymm register, or a VEX temporary (lift_a64 AVX)"""
+    def __init__(self, c):
+        super().__init__('xmmv', 16); self.c = c
+        self.reg = ('xv', c)   # equal only for the same C value: a zero idiom (pxor x, x) stays valid
+
+
+class Imm:
+    type = X.X86_OP_IMM
+    def __init__(self, v):
+        self.imm, self.size = v, 1
+
+
+class _Disp:
+    def __init__(self, m, off):
+        self._m, self.disp = m, m.disp + off
+    def __getattr__(self, k):
+        return getattr(self._m, k)
+
+
+class MemPart:
+    """bytes [off, off + size) of a memory operand: a half of a 256-bit access"""
+    type = X.X86_OP_MEM
+    def __init__(self, op, off, size):
+        self.size, self.mem = size, _Disp(op.mem, off)
+
+
 class Lifter:
     def __init__(self, rw, bits=32):
         self.rw, self.pe, self.bits = rw, rw.pe, bits
         self.reg = rw.cs.reg_name
         self.unimpl = defaultdict(list)
+        self.vexmiss = 0   # VEX instructions left unlifted: the image then turns AVX off (a64_cpuid)
         self.top = None                  # the start of the block being written, when it loops to itself
         self.xloc = ()                   # the SSE registers the block being written keeps in locals
         self.nolock = False              # writing the plain version of a locked instruction (see insn)
@@ -269,6 +297,7 @@ class Lifter:
         return f'({self.T})(int64_t)({ST[size]})({v})'
 
     def xr(self, op):
+        if isinstance(op, XV): return op.c
         n = self.rname(op)
         if not n.startswith('xmm'): raise Unlifted(f'register {n}')
         # an SSE register the block keeps in a local (see block); the rest stay in cpu_t
@@ -776,8 +805,12 @@ class Lifter:
         if name.startswith('i_') and name[2:] in FCMOV: return lambda i, o: self.fcmov(i, o, FCMOV[name[2:]])
         if name.startswith('i_') and (name[2:] in X87_ARITH or name[2:-1] in X87_ARITH):
             return lambda i, o: self.farith(i, o)
-        if name.startswith('i_cmp') and name[-2:] in ('ss', 'sd', 'ps', 'pd') and name[5:-2] in SSE_PRED:
-            return lambda i, o: self.ssecmp(i, o, SSE_PRED[name[5:-2]], name[-2:])
+        if name.startswith('i_cmp') and name[-2:] in ('ss', 'sd', 'ps', 'pd') and name[5:-2] in AVX_PRED:
+            return lambda i, o: self.ssecmp(i, o, AVX_PRED[name[5:-2]], name[-2:])
+        if name.startswith('i_v') and name not in ('i_verr', 'i_verw'):
+            h = getattr(self, 'i_' + name[3:], None)   # a VEX form of an SSE instruction
+            if h is not None:
+                return lambda i, o: self.vex(i, o, name[3:], h)
         raise AttributeError(name)
 
     # ---------- string instructions ----------
@@ -1013,7 +1046,7 @@ class Lifter:
         return [f'{self.xr(o[0])}.d[0] = {self.xr(o[1])}.d[0];']
 
     def i_movsd(self, i, o):
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('xmm') or o[1].type == X.X86_OP_REG and self.reg(o[1].reg).startswith('xmm'):
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm') or o[1].type == X.X86_OP_REG and self.rname(o[1]).startswith('xmm'):
             if o[0].type == X.X86_OP_MEM:
                 return [f'ST64(M, {self.ea(o[0])}, {self.xr(o[1])}.q[0]);']
             if o[1].type == X.X86_OP_MEM:
@@ -1022,18 +1055,18 @@ class Lifter:
         return self.string(i, o)
 
     def i_movd(self, i, o):
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('xmm') and o[1].size == 8:
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm') and o[1].size == 8:
             return [f'{{ xmm_t v = {{0}}; v.q[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']
-        if o[1].type == X.X86_OP_REG and self.reg(o[1].reg).startswith('xmm') and o[0].size == 8:
+        if o[1].type == X.X86_OP_REG and self.rname(o[1]).startswith('xmm') and o[0].size == 8:
             return [self.wr(o[0], f'{self.xr(o[1])}.q[0]')]
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('xmm'):
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm'):
             return [f'{{ xmm_t v = {{0}}; v.d[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']
-        if o[0].type == X.X86_OP_REG and self.reg(o[0].reg).startswith('mm') or o[1].type == X.X86_OP_REG and self.reg(o[1].reg).startswith('mm'):
+        if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('mm') or o[1].type == X.X86_OP_REG and self.rname(o[1]).startswith('mm'):
             return None
         return [self.wr(o[0], f'{self.xr(o[1])}.d[0]')]
 
     def i_movq(self, i, o):
-        if any(op.type == X.X86_OP_REG and self.reg(op.reg).startswith('mm') for op in o):
+        if any(op.type == X.X86_OP_REG and self.rname(op).startswith('mm') for op in o):
             return None
         if self.isgpr(o[0]) or self.isgpr(o[1]):
             return self.i_movd(i, o)           # movq between a 64-bit register and an xmm register
@@ -1414,7 +1447,7 @@ class Lifter:
                 f.write(gen + f'#include "{prefix}.h"\n' + decls(self.B(r) for r in order) + 'static const a64_entry64 map[] = {\n')
                 for r in order:
                     f.write(f'    {{{r + pe.base:#x}ull, {self.B(r)}}},\n')
-                f.write(f'}};\nconst a64_mod64 {prefix}_mod = {{{pe.base:#x}ull, {len(order)}u, map}};\n')
+                f.write(f'}};\nconst a64_mod64 {prefix}_mod = {{{pe.base:#x}ull, {len(order)}u, {int(self.vexmiss > 0)}u, map}};\n')
         files.append(os.path.join(outdir, f'{prefix}_map.c'))
         self.stats = dict(blocks=len(order), instructions=len(ins), shards=len(files) - 1)
         return files
@@ -1443,8 +1476,8 @@ class Lifter:
                 out.add('flags')
             elif n in self.names:
                 out.add(self.names[n][0])
-            elif n.startswith('xmm'):
-                out.add(n)
+            elif n[:3] in ('xmm', 'ymm'):
+                out.add('xmm' + n[3:])
         return out
 
     def xmm_regs(self, start):
@@ -1457,8 +1490,8 @@ class Lifter:
                 rd, wr = i.regs_access()
             except Exception:
                 return None
-            for x in rd: n = self.reg(x); used |= {n} if n.startswith('xmm') else set()
-            for x in wr: n = self.reg(x); wrote |= {n} if n.startswith('xmm') else set()
+            for x in rd: n = self.reg(x); used |= {'xmm' + n[3:]} if n[:3] in ('xmm', 'ymm') else set()
+            for x in wr: n = self.reg(x); wrote |= {'xmm' + n[3:]} if n[:3] in ('xmm', 'ymm') else set()
             if self.flow(i) or nxt in self.blocks or nxt not in ins: break
             r = nxt
         return used | wrote, wrote
@@ -1525,9 +1558,11 @@ class Lifter:
                 lines, ends = self.insn(rva, i)
             except Unlifted as e:
                 self.unimpl[str(e)].append(i.address)
+                self.vexmiss += opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED
                 lines, ends = stop, True
-            except (KeyError, IndexError, AttributeError, ValueError) as e:
+            except (KeyError, IndexError, AttributeError, ValueError, TypeError) as e:
                 self.unimpl[f'{i.mnemonic}:{type(e).__name__}'].append(i.address)
+                self.vexmiss += opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED
                 lines, ends = stop, True
             out += ['    ' + ln for ln in lines]
             if ends:
@@ -1540,6 +1575,249 @@ class Lifter:
         out.append('}\n')
         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
+
+    # ---------- AVX, AVX2, FMA ----------
+    # A VEX instruction is its SSE twin given a separate first source (vaddps d, a, b is d = a; addps d, b) and, at 256
+    # bits, the same operation on each 128-bit half. cpu_t keeps the upper halves in yh[]. A VEX.128 write zeroes the
+    # upper half of each register it writes; a legacy SSE write leaves it alone (the hardware rule). The operations that
+    # cross halves are written out below. tests/arm64/certify.py proves every form against x86.
+    def vreg(self, op):
+        """number of a vector register operand (xmm or ymm), else None"""
+        if op.type != X.X86_OP_REG or isinstance(op, Reg): return None
+        n = self.reg(op.reg)
+        return int(n[3:]) if n[:3] in ('xmm', 'ymm') else None
+    def isymm(self, op): return op.type == X.X86_OP_REG and not isinstance(op, Reg) and self.reg(op.reg).startswith('ymm')
+    def vwide(self, o): return any(self.isymm(op) or (op.type == X.X86_OP_MEM and op.size == 32) for op in o)
+    def vpart(self, op, hi, wide):
+        """one 128-bit half of an operand, in the shape a legacy handler takes; an xmm operand of a 256-bit
+        instruction (a shift count) is the same for both halves"""
+        n = self.vreg(op)
+        if n is not None:
+            return XV(f'c->yh[{n}]' if hi and self.isymm(op) else self.xn(n))
+        if op.type == X.X86_OP_MEM and wide and op.size == 32:
+            return MemPart(op, 16 * hi, 16)
+        return op
+    def vset(self, op, lo, hi):
+        """a whole ymm register from two xmm_t values (cpu_t too when the block keeps it in a local: capstone does
+        not list every register these write)"""
+        n = self.vreg(op); t = self.xn(n)
+        return [f'{t} = {lo};' + (f' c->x[{n}] = {t};' if t != f'c->x[{n}]' else '') + f' c->yh[{n}] = {hi};']
+    def v256(self, op, tag):
+        """(prelude, [lo, hi]) copies of a 256-bit operand"""
+        if op.type == X.X86_OP_MEM:
+            return [f'xmm_t {tag}0, {tag}1; LDX(M, {self.ea(op)}, &{tag}0); LDX(M, {self.ea(MemPart(op, 16, 16))}, &{tag}1);'], [f'{tag}0', f'{tag}1']
+        n = self.vreg(op)
+        return [f'xmm_t {tag}0 = {self.xn(n)}, {tag}1 = c->yh[{n}];'], [f'{tag}0', f'{tag}1']
+    def vzero_written(self, i):
+        out = []
+        for r in i.regs_access()[1]:
+            n = self.reg(r)
+            if n[:3] in ('xmm', 'ymm'):
+                out.append(f'c->yh[{n[3:]}] = (xmm_t){{0}};')
+        return out
+
+    def vex(self, i, o, leg, h=None):
+        """a VEX form through its legacy handler: NDS forms copy the first source into a temporary destination"""
+        if opcode_byte(i) not in (0xc4, 0xc5):
+            raise Unlifted(f'{i.mnemonic}: not VEX')
+        h = h or getattr(self, 'i_' + leg)
+        wide = self.vwide(o)
+        if wide and (self.vreg(o[0]) is not None and not self.isymm(o[0]) or o[0].type == X.X86_OP_MEM and o[0].size != 32):
+            raise Unlifted(f'{i.mnemonic}: crosses halves')   # a narrowing form with no handler of its own
+        nds = len(o) >= 3 and self.vreg(o[1]) is not None and leg not in NOT_NDS
+        out = []
+        for hi in ((0, 1) if wide else (0,)):
+            ops = [self.vpart(op, hi, wide) for op in o]
+            if hi and leg in IMM_HI and o[-1].type == X.X86_OP_IMM:
+                ops[-1] = Imm(o[-1].imm >> IMM_HI[leg])
+            body = h(i, [XV('vd_')] + ops[2:]) if nds else h(i, ops)
+            if body is None:
+                raise Unlifted(i.mnemonic)
+            out += (['{', f'xmm_t vd_ = {ops[1].c};'] + body + [f'{ops[0].c} = vd_; }}']) if nds else body
+        return out + ([] if wide else self.vzero_written(i))
+
+    def i_vzeroupper(self, i, o): return ['memset(c->yh, 0, sizeof c->yh);']
+    def i_vzeroall(self, i, o):
+        return ['memset(c->yh, 0, sizeof c->yh);'] + [f'{self.xn(k)} = (xmm_t){{0}};' + (f' c->x[{k}] = (xmm_t){{0}};' if self.xn(k) != f'c->x[{k}]' else '')
+                                                       for k in range(8 if self.bits == 32 else 16)]
+    def vbcast(self, i, o, f):
+        sz = {'b': 1, 'w': 2, 'd': 4, 'q': 8}[f]
+        pre, s = self.xsrc(self.vpart(o[1], 0, False), sz)
+        return ['{'] + pre + [f'xmm_t v_; for (int k = 0; k < {16 // sz}; k++) v_.{f}[k] = {s}.{f}[0];'] + \
+            self.vset(o[0], 'v_', 'v_' if self.isymm(o[0]) else '(xmm_t){0}') + ['}']
+    def i_vbroadcastf128(self, i, o):
+        pre, s = self.xsrc(o[1], 16)
+        return ['{'] + pre + [f'xmm_t v_ = {s};'] + self.vset(o[0], 'v_', 'v_') + ['}']
+    i_vbroadcasti128 = i_vbroadcastf128
+    def i_vinsertf128(self, i, o):
+        n = self.vreg(o[1]); pre, s = self.xsrc(self.vpart(o[2], 0, False), 16)
+        lo, hi = (self.xn(n), 's2_') if o[3].imm & 1 else ('s2_', f'c->yh[{n}]')
+        return ['{'] + pre + [f'xmm_t s2_ = {s}; xmm_t l_ = {lo}, h_ = {hi};'] + self.vset(o[0], 'l_', 'h_') + ['}']
+    i_vinserti128 = i_vinsertf128
+    def i_vextractf128(self, i, o):
+        n = self.vreg(o[1]); v = f'c->yh[{n}]' if o[2].imm & 1 else self.xn(n)
+        if o[0].type == X.X86_OP_MEM:
+            return [f'memcpy(MEM({self.ea(o[0])}), &{v}, 16);']
+        return ['{', f'xmm_t v_ = {v};'] + self.vset(o[0], 'v_', '(xmm_t){0}') + ['}']
+    i_vextracti128 = i_vextractf128
+    def i_vperm2f128(self, i, o):
+        pa, A = self.v256(o[1], 'va'); pb, B = self.v256(o[2], 'vb'); im = o[3].imm
+        sel = lambda k: '(xmm_t){0}' if im >> (4 * k + 3) & 1 else (A + B)[im >> 4 * k & 3]   # noqa: E731
+        return ['{'] + pa + pb + [f'xmm_t l_ = {sel(0)}, h_ = {sel(1)};'] + self.vset(o[0], 'l_', 'h_') + ['}']
+    i_vperm2i128 = i_vperm2f128
+    def i_vpermq(self, i, o):
+        p, S = self.v256(o[1], 'vs'); im = o[2].imm
+        return ['{'] + p + [f'uint64_t q_[4] = {{{S[0]}.q[0], {S[0]}.q[1], {S[1]}.q[0], {S[1]}.q[1]}}; xmm_t l_, h_;'] + \
+            [f'{("l_", "h_")[k >> 1]}.q[{k & 1}] = q_[{im >> 2 * k & 3}];' for k in range(4)] + self.vset(o[0], 'l_', 'h_') + ['}']
+    i_vpermpd = i_vpermq
+    def i_vpermd(self, i, o):
+        pi, I = self.v256(o[1], 'vi'); pt, T = self.v256(o[2], 'vt')
+        return ['{'] + pi + pt + [f'uint32_t t_[8]; memcpy(t_, &{T[0]}, 16); memcpy(t_ + 4, &{T[1]}, 16); xmm_t l_, h_;',
+                                  f'for (int k = 0; k < 4; k++) {{ l_.d[k] = t_[{I[0]}.d[k] & 7]; h_.d[k] = t_[{I[1]}.d[k] & 7]; }}'] + \
+            self.vset(o[0], 'l_', 'h_') + ['}']
+    i_vpermps = i_vpermd
+    def i_vpermilps(self, i, o):
+        if o[2].type == X.X86_OP_IMM:
+            return self.vex(i, o, 'pshufd')
+        return self.vex(i, o, 'permilps', lambda i, o: self.xop(o, 16, 'for (int k = 0; k < 4; k++) d_.d[k] = {d}.d[{s}.d[k] & 3];'))
+    def i_vpermilpd(self, i, o):
+        if o[2].type == X.X86_OP_IMM:
+            return self.vex(i, o, 'permilpdi', lambda i, o: self.xop(o, 16, f'd_.q[0] = {{s}}.q[{o[2].imm & 1}]; d_.q[1] = {{s}}.q[{o[2].imm >> 1 & 1}];'))
+        return self.vex(i, o, 'permilpd', lambda i, o: self.xop(o, 16, 'for (int k = 0; k < 2; k++) d_.q[k] = {d}.q[{s}.q[k] >> 1 & 1];'))
+    def i_vpblendd(self, i, o):
+        return self.vex(i, o, 'pblendd', lambda i, o: self.xop(o, 16, f'for (int k = 0; k < 4; k++) if ({o[2].imm} >> k & 1) d_.d[k] = {{s}}.d[k];'))
+    def vblendv(self, i, o, f, n, top):
+        return self.vex(i, o, 'blendv', lambda i, o: self.xop(o, 16, f'for (int k = 0; k < {n}; k++) if ({self.xr(o[2])}.{f}[k] >> {top}) d_.{f}[k] = {{s}}.{f}[k];'))
+    def i_vblendvps(self, i, o): return self.vblendv(i, o, 'd', 4, 31)
+    def i_vblendvpd(self, i, o): return self.vblendv(i, o, 'q', 2, 63)
+    def i_vpblendvb(self, i, o): return self.vblendv(i, o, 'b', 16, 7)
+    def vshiftv(self, i, o, f, n, w, kind):
+        e = {'l': f'{{s}}.{f}[k] > {w - 1} ? 0 : {{d}}.{f}[k] << {{s}}.{f}[k]', 'r': f'{{s}}.{f}[k] > {w - 1} ? 0 : {{d}}.{f}[k] >> {{s}}.{f}[k]',
+             'a': f'(uint{w}_t)({{d}}.s{f}[k] >> ({{s}}.{f}[k] > {w - 1} ? {w - 1} : {{s}}.{f}[k]))'}[kind]
+        return self.vex(i, o, 'shv', lambda i, o: self.xop(o, 16, f'for (int k = 0; k < {n}; k++) d_.{f}[k] = {e};'))
+    def i_vpsllvd(self, i, o): return self.vshiftv(i, o, 'd', 4, 32, 'l')
+    def i_vpsllvq(self, i, o): return self.vshiftv(i, o, 'q', 2, 64, 'l')
+    def i_vpsrlvd(self, i, o): return self.vshiftv(i, o, 'd', 4, 32, 'r')
+    def i_vpsrlvq(self, i, o): return self.vshiftv(i, o, 'q', 2, 64, 'r')
+    def i_vpsravd(self, i, o): return self.vshiftv(i, o, 'd', 4, 32, 'a')
+
+    def fma(self, o, form, kind, neg, sub):
+        """d = +-(a * b) +- c with one rounding; form names which operands are a, b and c (132: d * op3 + op2).
+        sub: 0 add, 1 subtract, 'even'/'odd' subtract on those elements only (fmaddsub, fmsubadd)"""
+        f, n, sz, t = {'ps': ('f', 4, 16, 'float'), 'pd': ('g', 2, 16, 'double'), 'ss': ('f', 1, 4, 'float'), 'sd': ('g', 1, 8, 'double')}[kind]
+        pre, s3 = self.xsrc(o[2], sz); d = self.xr(o[0]); s2 = self.xr(o[1])
+        a, b, c = {'132': ('x1', 'x3', 'x2'), '213': ('x2', 'x1', 'x3'), '231': ('x2', 'x3', 'x1')}[form]
+        cond = {0: '0', 1: '1', 'even': '!(k & 1)', 'odd': '(k & 1)'}[sub]
+        fn = 'fmaf' if f == 'f' else 'fma'
+        return ['{'] + pre + [f'xmm_t d_ = {d}; for (int k = 0; k < {n}; k++) {{ {t} x1 = {d}.{f}[k], x2 = {s2}.{f}[k], x3 = {s3}.{f}[k], c_ = {c};',
+                              f'if ({cond}) c_ = -c_; d_.{f}[k] = fma_fix{f}({fn}({"-" if neg else ""}{a}, {b}, c_), x1, x2, x3); }} {d} = d_; }}']
+
+    def vwiden(self, i, o, leg, shift):
+        """vpmovzx/vpmovsx/vcvtdq2pd/vcvtps2pd into a ymm register: the legacy form twice, the upper half from the
+        source moved down by what the lower half used"""
+        if not self.isymm(o[0]):
+            return self.vex(i, o, leg)
+        h = getattr(self, 'i_' + leg); n = self.vreg(o[0])
+        if o[1].type == X.X86_OP_MEM:
+            pre, lo, hi = [], o[1], MemPart(o[1], shift, 16)
+        else:
+            sx = self.xn(self.vreg(o[1]))
+            pre, lo, hi = [f'xmm_t vw_ = {{0}}; memcpy(&vw_, (uint8_t *)&{sx} + {shift}, {16 - shift});'], XV(sx), XV('vw_')
+        t = self.xn(n)
+        return ['{'] + pre + h(i, [XV(f'c->yh[{n}]'), hi]) + h(i, [XV(t), lo]) + ([f'c->x[{n}] = {t};'] if t != f'c->x[{n}]' else []) + ['}']
+    def vnarrow(self, i, o, leg):
+        """vcvtpd2ps/vcvtpd2dq/vcvttpd2dq from a ymm source: each half gives two lanes"""
+        if not self.vwide(o):
+            return self.vex(i, o, leg)
+        h = getattr(self, 'i_' + leg)
+        return ['{', 'xmm_t n0_ = {0}, n1_ = {0};'] + h(i, [XV('n0_'), self.vpart(o[1], 0, True)]) + h(i, [XV('n1_'), self.vpart(o[1], 1, True)]) + \
+            ['n0_.q[1] = n1_.q[0];'] + self.vset(o[0], 'n0_', '(xmm_t){0}') + ['}']
+    def i_vcvtpd2ps(self, i, o): return self.vnarrow(i, o, 'cvtpd2ps')
+    def i_vcvtpd2dq(self, i, o): return self.vnarrow(i, o, 'cvtpd2dq')
+    def i_vcvttpd2dq(self, i, o): return self.vnarrow(i, o, 'cvttpd2dq')
+    def i_vcvtdq2pd(self, i, o): return self.vwiden(i, o, 'cvtdq2pd', 8)
+    def i_vcvtps2pd(self, i, o): return self.vwiden(i, o, 'cvtps2pd', 8)
+
+    def i_vptest(self, i, o):
+        if not self.vwide(o):
+            return self.vex(i, o, 'ptest')
+        pa, A = self.v256(o[0], 'va'); pb, B = self.v256(o[1], 'vb')
+        return ['{'] + pa + pb + [f'uint64_t z_ = 0, c_ = 0; for (int k = 0; k < 2; k++) {{ z_ |= ({A[0]}.q[k] & {B[0]}.q[k]) | ({A[1]}.q[k] & {B[1]}.q[k]);'
+                                  f' c_ |= (~{A[0]}.q[k] & {B[0]}.q[k]) | (~{A[1]}.q[k] & {B[1]}.q[k]); }}', self.raw('(z_ ? 0 : FL_ZF) | (c_ ? 0 : FL_CF)'), '}']
+    def vmask(self, i, o, leg, f, n, top):
+        if not self.vwide(o):
+            return self.vex(i, o, leg)
+        p, S = self.v256(o[1], 'vs')
+        return ['{'] + p + [f'uint32_t m_ = 0; for (int k = 0; k < {n}; k++) m_ |= ({S[0]}.{f}[k] >> {top} & 1) << k | ({S[1]}.{f}[k] >> {top} & 1) << (k + {n});',
+                            self.wr(o[0], 'm_'), '}']
+    def i_vmovmskps(self, i, o): return self.vmask(i, o, 'movmskps', 'd', 4, 31)
+    def i_vmovmskpd(self, i, o): return self.vmask(i, o, 'movmskpd', 'q', 2, 63)
+    def i_vpmovmskb(self, i, o): return self.vmask(i, o, 'pmovmskb', 'b', 16, 7)
+    def maskmov(self, i, o, f, w):
+        """masked loads and stores touch only the elements the mask selects (programs use them at buffer ends)"""
+        wide = self.vwide(o); store = o[0].type == X.X86_OP_MEM; out = []
+        for hi in ((0, 1) if wide else (0,)):
+            ops = [self.vpart(op, hi, wide) for op in o]
+            mem = MemPart(o[0] if store else o[2], 16 * hi, 16) if wide else (o[0] if store else o[2])
+            k = f'for (int k = 0; k < {16 // w}; k++) if ({ops[1].c}.{f}[k] >> {8 * w - 1})'
+            a = f'MEM(({self.A})({self.ea(mem)}) + {w}u * k)'
+            out.append(f'{k} memcpy({a}, &{ops[2].c}.{f}[k], {w});' if store else f'{{ xmm_t r_ = {{0}}; {k} memcpy(&r_.{f}[k], {a}, {w}); {ops[0].c} = r_; }}')
+        return out + ([] if wide or store else self.vzero_written(i))
+    def i_vmaskmovps(self, i, o): return self.maskmov(i, o, 'd', 4)
+    def i_vmaskmovpd(self, i, o): return self.maskmov(i, o, 'q', 8)
+    i_vpmaskmovd = i_vmaskmovps
+    i_vpmaskmovq = i_vmaskmovpd
+    def gather(self, i, o, wi, wd):
+        m = o[1].mem; ix = self.reg(m.index)
+        if m.segment or not ix[:3] in ('xmm', 'ymm'):
+            raise Unlifted(f'{i.mnemonic}: address')
+        dst, xi, mk = self.vreg(o[0]), int(ix[3:]), self.vreg(o[2])
+        n = min((32 if self.isymm(o[0]) else 16) // wd, (32 if ix.startswith('ymm') else 16) // wi)
+        base = f'({self.A})({self.areg(self.reg(m.base))})' if m.base else '0'
+        ld = lambda v, r: f'memcpy({v}, &{self.xn(r)}, 16); memcpy({v} + 16, &c->yh[{r}], 16);'   # noqa: E731
+        return ['{', 'uint8_t D_[32], I_[32], K_[32];', ld('D_', dst), ld('I_', xi), ld('K_', mk),
+                f'for (int k = 0; k < {n}; k++) {{ int{8 * wi}_t ix_; uint{8 * wd}_t km_; memcpy(&ix_, I_ + {wi} * k, {wi}); memcpy(&km_, K_ + {wd} * k, {wd});',
+                f'  if (km_ >> {8 * wd - 1}) memcpy(D_ + {wd} * k, MEM({base} + ({self.A})((int64_t)ix_ * {m.scale}) + ({self.A})({m.disp}ll)), {wd}); }}',
+                f'memset(D_ + {n * wd}, 0, {32 - n * wd}); xmm_t l_, h_; memcpy(&l_, D_, 16); memcpy(&h_, D_ + 16, 16);'] + \
+            self.vset(o[2], '(xmm_t){0}', '(xmm_t){0}') + self.vset(o[0], 'l_', 'h_') + ['}']
+
+    # ---------- BMI1, BMI2 ----------
+    def bmi_flags(self, w, cf):
+        return self.raw(f'(r == 0 ? FL_ZF : 0) | (r >> {w - 1} & 1 ? FL_SF : 0) | ({cf} ? FL_CF : 0)')
+    def bmi(self, o, expr, cf='0', flags=True, src=1):
+        s = o[0].size; T = 'uint32_t' if s == 4 else 'uint64_t'
+        out = ['{', f'{T} v = {self.rd(o[src])};'] + ([f'{T} u = {self.rd(o[src + 1])};'] if len(o) > src + 1 and o[src + 1].type != X.X86_OP_IMM else [])
+        out += [f'{T} r = {expr};', self.wr(o[0], 'r')] + ([self.bmi_flags(8 * s, cf)] if flags else []) + ['}']
+        return out
+    def i_andn(self, i, o): return self.bmi(o, '~v & u')
+    def i_blsi(self, i, o): return self.bmi(o, '-v & v', 'v != 0')
+    def i_blsmsk(self, i, o): return self.bmi(o, '(v - 1) ^ v', 'v == 0')
+    def i_blsr(self, i, o): return self.bmi(o, '(v - 1) & v', 'v == 0')
+    def i_bextr(self, i, o):
+        w = 8 * o[0].size
+        return self.bmi(o, f'(u & 0xff) >= {w} ? 0 : (u >> 8 & 0xff) >= {w} ? v >> (u & 0xff) : v >> (u & 0xff) & ((v - v + 1) << (u >> 8 & 0xff)) - 1')
+    def i_bzhi(self, i, o):
+        w = 8 * o[0].size
+        return self.bmi(o, f'(u & 0xff) < {w} ? v & (((v - v + 1) << (u & 0xff)) - 1) : v', f'(u & 0xff) > {w - 1}')
+    def i_shlx(self, i, o): return self.bmi(o, f'v << (u & {8 * o[0].size - 1})', flags=False)
+    def i_shrx(self, i, o): return self.bmi(o, f'v >> (u & {8 * o[0].size - 1})', flags=False)
+    def i_sarx(self, i, o):
+        w = 8 * o[0].size
+        return self.bmi(o, f'(uint{w}_t)((int{w}_t)v >> (u & {w - 1}))', flags=False)
+    def i_rorx(self, i, o):
+        w = 8 * o[0].size; n = o[2].imm & (w - 1)
+        return self.bmi(o, f'v >> {n} | v << {w - n}' if n else 'v', flags=False)
+    def i_pdep(self, i, o): return self.bmi(o, f'a64_pdep(v, u, {8 * o[0].size})', flags=False)
+    def i_pext(self, i, o): return self.bmi(o, f'a64_pext(v, u, {8 * o[0].size})', flags=False)
+    def i_mulx(self, i, o):
+        s = o[0].size
+        if s == 4:
+            p = [f'uint64_t p = (uint64_t){self.rd(Reg("edx", 4))} * {self.rd(o[2])};', self.wr(o[1], '(uint32_t)p'), self.wr(o[0], 'p >> 32')]
+        else:
+            p = [f'unsigned __int128 p = (unsigned __int128){self.rd(Reg("rdx", 8))} * {self.rd(o[2])};', self.wr(o[1], '(uint64_t)p'), self.wr(o[0], '(uint64_t)(p >> 64)')]
+        return ['{'] + p + ['}']
+    def i_xgetbv(self, i, o):
+        return [self.wr(Reg('eax', 4), '7'), self.wr(Reg('edx', 4), '0')]   # XCR0: x87, SSE and AVX state enabled
 
 
 class Slim64:
@@ -2002,6 +2280,43 @@ ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg
               'xchg', 'cmpxchg', 'cmpxchg8b'}
 X87_ARITH = {'fadd', 'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr'}
 SSE_PRED = {'eq': 0, 'lt': 1, 'le': 2, 'unord': 3, 'neq': 4, 'nlt': 5, 'nle': 6, 'ord': 7}
+# the 32 VEX compare predicates as the disassembler spells them (bit 4 only makes the compare signalling)
+AVX_PRED = {p: k for k, p in enumerate('eq lt le unord neq nlt nle ord eq_uq nge ngt false neq_oq ge gt true eq_os lt_oq le_oq '
+                                        'unord_s neq_us nlt_uq nle_uq ord_s eq_us nge_uq ngt_uq false_os neq_os ge_oq gt_oq true_us'.split())}
+# VEX forms that keep the legacy operand list (the second operand is a source, not a separate first source)
+NOT_NDS = {'pshufd', 'pshuflw', 'pshufhw', 'roundps', 'roundpd', 'pextrb', 'pextrw', 'pextrd', 'pextrq', 'extractps',
+           'aeskeygenassist', 'pcmpestri', 'pcmpestrm', 'pcmpistri', 'pcmpistrm', 'fma', 'permilpdi'}
+# immediates whose upper-half bits sit higher at 256 bits (one bit per element, or a second 3-bit field)
+IMM_HI = {'blendps': 4, 'blendpd': 2, 'shufpd': 2, 'mpsadbw': 3, 'pblendd': 4, 'permilpdi': 2}
+# VEX instructions of features a64_cpuid does not offer: a program never runs them, so leaving them unlifted does not
+# turn AVX off (AES, PCLMUL, F16C, GFNI, AVX-VNNI, AVX-IFMA, SSE4.2 strings)
+VEX_UNOFFERED = {'vaesenc', 'vaesenclast', 'vaesdec', 'vaesdeclast', 'vaesimc', 'vaeskeygenassist', 'vpclmulqdq', 'vcvtph2ps',
+                 'vcvtps2ph', 'vgf2p8affineqb', 'vgf2p8affineinvqb', 'vgf2p8mulb', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd', 'vpdpwssds',
+                 'vpmadd52luq', 'vpmadd52huq', 'vpcmpestri', 'vpcmpestrm', 'vpcmpistri', 'vpcmpistrm'}
+LEGACY_PREFIX = {0x66, 0x67, 0xf2, 0xf3, 0x2e, 0x36, 0x3e, 0x26, 0x64, 0x65, 0xf0}
+
+
+def opcode_byte(i):
+    """the first byte after the legacy prefixes: 0xc4/0xc5 VEX, 0x62 EVEX, 0x8f XOP"""
+    b = bytes(i.bytes); k = 0
+    while k < len(b) - 1 and b[k] in LEGACY_PREFIX:
+        k += 1
+    return b[k]
+
+
+for _op, _f in (('vbroadcastss', 'd'), ('vbroadcastsd', 'q'), ('vpbroadcastb', 'b'), ('vpbroadcastw', 'w'), ('vpbroadcastd', 'd'), ('vpbroadcastq', 'q')):
+    setattr(Lifter, f'i_{_op}', lambda self, i, o, f=_f: self.vbcast(i, o, f))
+for _op, _wi, _wd in (('vpgatherdd', 4, 4), ('vpgatherdq', 4, 8), ('vpgatherqd', 8, 4), ('vpgatherqq', 8, 8), ('vgatherdps', 4, 4),
+                      ('vgatherdpd', 4, 8), ('vgatherqps', 8, 4), ('vgatherqpd', 8, 8)):
+    setattr(Lifter, f'i_{_op}', lambda self, i, o, wi=_wi, wd=_wd: self.gather(i, o, wi, wd))
+for _sz, _w in (('bw', 8), ('bd', 4), ('bq', 2), ('wd', 8), ('wq', 4), ('dq', 8)):
+    for _s in 'sz':
+        setattr(Lifter, f'i_vpmov{_s}x{_sz}', lambda self, i, o, leg=f'pmov{_s}x{_sz}', w=_w: self.vwiden(i, o, leg, w))
+for _op, _neg, _sub in (('fmadd', 0, 0), ('fmsub', 0, 1), ('fnmadd', 1, 0), ('fnmsub', 1, 1), ('fmaddsub', 0, 'even'), ('fmsubadd', 0, 'odd')):
+    for _form in ('132', '213', '231'):
+        for _kind in (('ps', 'pd') if 'sub' in _op[2:] and 'add' in _op[2:] else ('ps', 'pd', 'ss', 'sd')):
+            setattr(Lifter, f'i_v{_op}{_form}{_kind}', lambda self, i, o, a=(_form, _kind, _neg, _sub):
+                    self.vex(i, o, 'fma', lambda i2, o2: self.fma(o2, *a)))
 
 
 def _arith():

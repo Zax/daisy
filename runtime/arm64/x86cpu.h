@@ -44,6 +44,7 @@ typedef struct cpu {
     uint64_t mm[8];                /* MMX registers (kept apart from x87, which no program in practice mixes) */
     uint32_t idf;                  /* EFLAGS ID (bit 21) as popf last wrote it: MinGW code flips it to prove cpuid
                                       exists (SDL2 saw no cpuid, so no SSE2 and no audio converters) */
+    xmm_t yh[NXMM];                /* upper halves of the ymm registers (AVX); x[] holds the lower halves */
 } cpu_t;
 
 enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
@@ -55,7 +56,7 @@ void a64_trap(cpu_t *c, greg_t addr, int kind) __attribute__((noreturn));
 #ifdef GUEST64
 /* the block map of a lifted 64-bit module: guest addresses are full 64-bit (the image's own base) */
 typedef struct { uint64_t orig; void (*fn)(cpu_t *); } a64_entry64;
-typedef struct { uint64_t base; uint32_t count; const a64_entry64 *map; } a64_mod64;
+typedef struct { uint64_t base; uint32_t count, novex; const a64_entry64 *map; } a64_mod64;   /* novex: a VEX instruction was not lifted */
 #endif
 void a64_cpuid(cpu_t *c);
 uint64_t a64_rdtsc(void);
@@ -261,6 +262,9 @@ static inline double sse_nan(double a, double b) {
     u |= 0x0008000000000000ull; double r; memcpy(&r, &u, 8); return r;
 }
 static inline float  sse_fixf(float r, float a, float b)    { return __builtin_expect(r != r, 0) ? sse_nanf(a, b) : r; }
+/* FMA: a NaN result takes the first NaN operand in instruction order, else the negative default NaN */
+static inline float  fma_fixf(float r, float a, float b, float c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nanf(a, b) : sse_nanf(b, c)) : r; }
+static inline double fma_fixg(double r, double a, double b, double c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nan(a, b) : sse_nan(b, c)) : r; }
 static inline double sse_fix(double r, double a, double b)  { return __builtin_expect(r != r, 0) ? sse_nan(a, b) : r; }
 /* x87 fscale: ST(0) * 2^trunc(ST(1)). A NaN operand comes back quieted; 0 * 2^+inf and inf * 2^-inf are invalid; a
    scale past any exponent saturates (the conversion of a huge or NaN ST(1) to int was undefined, and gave 0 on arm64) */
@@ -325,11 +329,18 @@ static inline int64_t cvt_i64(double v, int trunc_, uint32_t mxcsr) {
     return v >= -9223372036854775808.0 && v < 9223372036854775808.0 ? (int64_t)v : INT64_MIN;
 }
 static inline int sse_cmp(int pred, double a, double b) {
-    switch (pred & 7) {
+    switch (pred & 15) {   /* bit 4 (VEX) only makes the compare signalling */
     case 0: return a == b; case 1: return a < b; case 2: return a <= b; case 3: return isnan(a) || isnan(b);
-    case 4: return !(a == b); case 5: return !(a < b); case 6: return !(a <= b); default: return !(isnan(a) || isnan(b));
+    case 4: return !(a == b); case 5: return !(a < b); case 6: return !(a <= b); case 7: return !(isnan(a) || isnan(b));
+    case 8: return a == b || isnan(a) || isnan(b); case 9: return !(a >= b); case 10: return !(a > b); case 11: return 0;
+    case 12: return a < b || a > b; case 13: return a >= b; case 14: return a > b; default: return 1;
     }
 }
+/* BMI2 pdep/pext, bit by bit over the mask */
+static inline uint64_t a64_pdep(uint64_t v, uint64_t m, int w) { uint64_t r = 0; if (w == 32) m &= 0xffffffffu;
+    for (uint64_t b = 1; m; b <<= 1) { if (v & b) r |= m & -m; m &= m - 1; } return r; }
+static inline uint64_t a64_pext(uint64_t v, uint64_t m, int w) { uint64_t r = 0; if (w == 32) m &= 0xffffffffu;
+    for (uint64_t b = 1; m; b <<= 1) { if (v & m & -m) r |= b; m &= m - 1; } return r; }
 static inline uint8_t  sat_u8(int v)  { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
 static inline int8_t   sat_s8(int v)  { return v < -128 ? -128 : v > 127 ? 127 : (int8_t)v; }
 static inline int16_t  sat_s16(int v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : (int16_t)v; }

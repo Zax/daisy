@@ -33,7 +33,7 @@ from pe2mac.lift_a64 import Lifter  # noqa: E402
 
 NST = 16
 MEM = 512
-BUF = {32: 0x10000000, 64: 0x300000000}
+BUF = {32: 0x10000000, 64: 0x7100000000}
 CF, PF, AF, ZF, SF, OF, DF = 0x1, 0x4, 0x10, 0x40, 0x80, 0x800, 0x400
 ARITH = CF | PF | AF | ZF | SF | OF
 F_NAMES = {0: 'ok', 1: 'illegal instruction', 2: 'memory fault', 3: 'divide error', 9: 'not lifted', 20: 'continued at the wrong address'}
@@ -224,6 +224,8 @@ def cases(mode):
                   'cvttss2si rax, xmm1', 'cvtsd2si rax, xmm1', 'cvttsd2si rax, xmm1', 'movnti qword ptr [rbx + 8], rax',
                   'addps xmm9, xmm10', 'pxor xmm15, xmm8'):
             add(t)
+    if mode == 64:
+        avx_cases(add)
     # x87: undef carries X87 (an x87 case) and the C0-C3 bits to compare
     C0, C1, C2, C3 = 0x100, 0x200, 0x400, 0x4000
     fx = lambda t, cmp=0, adj=None, approx=False: out.append((t, X87 | cmp << 16, adj or 'x87', approx, None))   # noqa: E731
@@ -251,10 +253,33 @@ def cases(mode):
     fx('fprem', C0 | C1 | C2 | C3); fx('fprem1', C0 | C1 | C2 | C3)
     for t in ('fsin', 'fcos', 'fsincos', 'fptan', 'fpatan', 'f2xm1', 'fyl2x', 'fyl2xp1'):
         fx(t, C2, 'x87trig' if t in ('fsin', 'fcos', 'fsincos', 'fptan') else 'x87small', True)
-    return out
+    return [(t, u | nan_known(t), *rest) for t, u, *rest in out]
 
 
 X87 = 1 << 31
+# Rosetta flips the sign of a NaN that a horizontal subtract, addsub or a negating FMA passes through; the manual (and
+# the lifter) pass it unchanged. Those forms compare everything but the sign of a lane that is a NaN on both sides.
+NANSIGN, NAN64 = 1 << 32, 1 << 33
+NAN_KNOWN = ('hsubps', 'hsubpd', 'addsubps', 'addsubpd', 'fmsub', 'fnm', 'fmaddsub', 'fmsubadd')
+
+
+def nan_known(t):
+    m = t.split()[0]; m = m[1:] if m.startswith('v') else m
+    if not m.startswith(NAN_KNOWN):
+        return 0
+    return NANSIGN | (NAN64 if m.endswith(('pd', 'sd')) else 0)
+
+
+def nan_unsign(regs, w):
+    out = []
+    for b in regs:
+        b = bytearray(b)
+        for o in range(0, 16, w):
+            v = int.from_bytes(b[o:o + w], 'little'); e = (v >> (52 if w == 8 else 23)) & (0x7ff if w == 8 else 0xff)
+            if e == (0x7ff if w == 8 else 0xff) and v & ((1 << (52 if w == 8 else 23)) - 1):
+                b[o + w - 1] &= 0x7f
+        out.append(bytes(b))
+    return out
 
 
 def branches(mode):
@@ -401,16 +426,122 @@ def states(mode, adj, rnd, taddr=0):
             struct.pack_into('<Q', mem, 136, taddr)
         if adj == 'ind_ret':
             struct.pack_into('<Q', mem, 448, taddr)
-        out.append((r, fl, 0x1f80, x, bytes(mem), (top, fcw, 0, tag, st)))
+        yh = [xval(rnd, s + k + 7) for k in range(16)]
+        if mode == 32:
+            yh[8:] = [b'\x00' * 16] * 8
+        if adj == 'vcount':   # per-element shift counts below and past the width (even dwords small, odd 0: small qwords too)
+            x[3] = struct.pack('<4I', (s * 7) % 40, 0, (s * 5 + 3) % 70, 0); yh[3] = struct.pack('<4I', (s * 3 + 30) % 66, 0, s % 9, 0)
+        if adj in ('gidxd', 'gidxq'):   # gather indexes that stay inside the memory buffer: [rbx + 4 * idx + 8] < MEM
+            fm = '<8I' if adj == 'gidxd' else '<4Q'; v = [(s * 5 + 3 * k) % 40 for k in range(8 if adj == 'gidxd' else 4)]
+            b2 = struct.pack(fm, *v); x[2], yh[2] = b2[:16], b2[16:]
+        out.append((r, fl, 0x1f80, x, bytes(mem), (top, fcw, 0, tag, st), yh))
     return out
 
 
+
+def avx_cases(add):
+    """AVX, AVX2, FMA, BMI1/2: every VEX form a64_cpuid offers, at 128 and 256 bits, register and memory, with the
+    destination also a source (the copy into a temporary must not lose it)"""
+    y, x = 'ymmword ptr [rbx + 8]', 'xmmword ptr [rbx + 8]'
+    q, d = 'qword ptr [rbx + 8]', 'dword ptr [rbx + 8]'
+    lane = ('addps subps mulps divps minps maxps andps andnps orps xorps addpd subpd mulpd divpd minpd maxpd andpd orpd xorpd '
+            'unpcklps unpckhps unpcklpd unpckhpd paddb paddw paddd paddq psubb psubw psubd psubq paddsb paddsw paddusb paddusw '
+            'psubsb psubsw psubusb psubusw pmullw pmulhw pmulhuw pmulld pmuludq pmuldq pmaddwd pmaddubsw pmulhrsw psadbw pavgb pavgw '
+            'pminub pmaxub pminsw pmaxsw pminsb pmaxsb pminsd pmaxsd pminud pmaxud pminuw pmaxuw pand pandn por pxor pcmpeqb pcmpeqw '
+            'pcmpeqd pcmpeqq pcmpgtb pcmpgtw pcmpgtd pcmpgtq punpcklbw punpcklwd punpckldq punpcklqdq punpckhbw punpckhwd punpckhdq '
+            'punpckhqdq packsswb packssdw packuswb packusdw pshufb psignb psignw psignd phaddw phaddd phaddsw phsubw phsubd phsubsw '
+            'haddps hsubps haddpd hsubpd addsubps addsubpd').split()
+    for op in lane:
+        add(f'v{op} xmm1, xmm2, xmm3'); add(f'v{op} ymm4, ymm5, {y}'); add(f'v{op} ymm3, ymm2, ymm3')
+    for op in 'addss subss mulss divss minss maxss sqrtss addsd subsd mulsd divsd minsd maxsd sqrtsd'.split():
+        add(f'v{op} xmm1, xmm2, xmm3'); add(f'v{op} xmm1, xmm2, {d if op.endswith("ss") else q}')
+    for op in 'sqrtps sqrtpd cvtdq2ps cvtps2dq cvttps2dq movaps movups movdqa movdqu movapd movupd movddup movsldup movshdup pabsb pabsw pabsd'.split():
+        add(f'v{op} ymm1, ymm2'); add(f'v{op} xmm1, xmm2')
+        if op not in ('movaps', 'movdqa', 'movapd'):
+            add(f'v{op} ymm1, {y}')
+    for t in (f'vmovaps ymm1, ymmword ptr [rbx + 24]', f'vmovups {y}, ymm1', 'vmovaps ymmword ptr [rbx + 24], ymm1',
+              'vmovdqu xmmword ptr [rbx + 3], xmm1', f'vlddqu ymm1, {y}', 'vmovntdq ymmword ptr [rbx + 24], ymm1',
+              'vpshufd ymm1, ymm2, 0x1b', 'vpshuflw ymm1, ymm2, 0x1b', 'vpshufhw ymm1, ymm2, 0x93', f'vpshufd xmm1, {x}, 0x4e',
+              'vshufps ymm1, ymm2, ymm3, 0xb1', 'vshufpd ymm1, ymm2, ymm3, 5', 'vshufpd ymm1, ymm2, ymm3, 0xa',
+              'vblendps ymm1, ymm2, ymm3, 0x6c', 'vblendpd ymm1, ymm2, ymm3, 9', 'vpblendw ymm1, ymm2, ymm3, 0xa5',
+              'vpalignr ymm1, ymm2, ymm3, 5', 'vpalignr ymm1, ymm2, ymm3, 19', 'vmpsadbw ymm1, ymm2, ymm3, 0x2d',
+              'vdpps ymm1, ymm2, ymm3, 0xf1', 'vroundps ymm1, ymm2, 1', 'vroundpd ymm1, ymm2, 2', 'vpslldq ymm1, ymm2, 5',
+              'vpsrldq ymm1, ymm2, 11', 'vpblendd ymm1, ymm2, ymm3, 0x5a', 'vpblendd xmm1, xmm2, xmm3, 5',
+              'vbroadcastss ymm1, ' + d, 'vbroadcastss xmm1, xmm2', 'vbroadcastss ymm1, xmm2', 'vbroadcastsd ymm1, xmm2',
+              'vbroadcastsd ymm1, ' + q, 'vbroadcastf128 ymm1, ' + x, 'vbroadcasti128 ymm1, ' + x,
+              'vpbroadcastb xmm1, xmm2', 'vpbroadcastb ymm1, xmm2', 'vpbroadcastw ymm1, word ptr [rbx + 8]', 'vpbroadcastd ymm1, xmm2',
+              'vpbroadcastd xmm1, ' + d, 'vpbroadcastq ymm1, xmm2', 'vpbroadcastq ymm1, ' + q,
+              'vinsertf128 ymm1, ymm2, xmm3, 1', 'vinsertf128 ymm1, ymm2, xmm3, 0', 'vinserti128 ymm1, ymm2, ' + x + ', 1',
+              'vinserti128 ymm2, ymm2, xmm2, 1', 'vextractf128 xmm1, ymm2, 1', 'vextracti128 xmm1, ymm2, 0',
+              'vextracti128 ' + x + ', ymm2, 1', 'vperm2f128 ymm1, ymm2, ymm3, 0x21', 'vperm2i128 ymm1, ymm2, ' + y + ', 0x13',
+              'vperm2i128 ymm1, ymm2, ymm3, 0x08', 'vperm2f128 ymm3, ymm2, ymm3, 0x30', 'vpermq ymm1, ymm2, 0x1b',
+              'vpermpd ymm1, ' + y + ', 0x4e', 'vpermq ymm2, ymm2, 0x93', 'vpermd ymm1, ymm2, ymm3', 'vpermps ymm1, ymm2, ' + y,
+              'vpermilps ymm1, ymm2, 0x1b', 'vpermilps xmm1, xmm2, xmm3', 'vpermilps ymm1, ymm2, ymm3', 'vpermilpd ymm1, ymm2, 5',
+              'vpermilpd ymm1, ymm2, ymm3', 'vpermilpd xmm1, xmm2, 1', 'vblendvps ymm1, ymm2, ymm3, ymm4',
+              'vblendvpd xmm1, xmm2, xmm3, xmm4', 'vpblendvb ymm1, ymm2, ' + y + ', ymm4', 'vpblendvb xmm4, xmm2, xmm3, xmm4',
+              'vcvtdq2pd ymm1, xmm2', 'vcvtdq2pd ymm2, xmm2', 'vcvtps2pd ymm1, ' + x, 'vcvtpd2ps xmm1, ymm2', 'vcvtpd2ps xmm1, ' + y,
+              'vcvttpd2dq xmm1, ymm2', 'vcvtpd2dq xmm1, ymm2', 'vcvtpd2ps xmm1, xmm2', 'vcvtdq2pd xmm1, xmm2',
+              'vmovmskps eax, ymm1', 'vmovmskpd eax, ymm1', 'vpmovmskb eax, ymm1', 'vmovmskps eax, xmm1', 'vpmovmskb eax, xmm1',
+              'vmaskmovps ymm1, ymm2, ' + y, 'vmaskmovps ' + y + ', ymm2, ymm3', 'vpmaskmovd xmm1, xmm2, ' + x,
+              'vpmaskmovq ' + y + ', ymm2, ymm3', 'vmaskmovpd xmm1, xmm2, ' + x,
+              'vmovaps xmm1, xmm2', 'vmovss xmm1, xmm2, xmm3', 'vmovss xmm1, ' + d, 'vmovss ' + d + ', xmm1', 'vmovsd xmm1, xmm2, xmm3',
+              'vmovsd xmm1, ' + q, 'vmovd xmm1, eax', 'vmovd eax, xmm1', 'vmovq xmm1, rax', 'vmovq rax, xmm1', 'vmovq xmm1, xmm2',
+              'vmovhps xmm1, xmm2, ' + q, 'vmovhps ' + q + ', xmm1', 'vmovlps xmm1, xmm2, ' + q, 'vmovhlps xmm1, xmm2, xmm3',
+              'vmovlhps xmm1, xmm2, xmm3', 'vcvtsi2ss xmm1, xmm2, eax', 'vcvtsi2sd xmm1, xmm2, rax', 'vcvtss2sd xmm1, xmm2, xmm3',
+              'vcvtsd2ss xmm1, xmm2, xmm3', 'vcvttss2si eax, xmm1', 'vcvtsd2si rax, xmm1', 'vpinsrw xmm1, xmm2, eax, 5',
+              'vpinsrb xmm1, xmm2, eax, 9', 'vpinsrd xmm1, xmm2, eax, 2', 'vpinsrq xmm1, xmm2, rax, 1', 'vpextrw eax, xmm1, 3',
+              'vpextrb eax, xmm1, 13', 'vpextrd eax, xmm1, 1', 'vpextrq rax, xmm1, 1', 'vextractps eax, xmm1, 3',
+              'vinsertps xmm1, xmm2, xmm3, 0x9c', 'vroundss xmm1, xmm2, xmm3, 1', 'vroundsd xmm1, xmm2, xmm3, 2',
+              'vcomiss xmm1, xmm2', 'vucomisd xmm1, xmm2', 'vpsrlw xmm1, xmm2, 3', 'vpcmpeqd xmm1, xmm1, xmm1', 'vpxor xmm1, xmm1, xmm1',
+              'vpabsw ymm1, ymm2', 'vzeroupper', 'vzeroall', 'vpmovzxbw xmm1, xmm2'):
+        add(t)
+    add('vptest ymm1, ymm2', 0x894); add('vptest xmm1, xmm2', 0x894); add('vptest ymm1, ' + y, 0x894)
+    for op in 'psllw pslld psllq psrlw psrld psrlq psraw psrad'.split():
+        add(f'v{op} ymm1, ymm2, 3'); add(f'v{op} ymm1, ymm2, 20'); add(f'v{op} ymm1, ymm3, xmm2', 0, 'shcount'); add(f'v{op} xmm1, xmm3, xmm2', 0, 'shcount')
+    for op in 'vpsllvd vpsrlvd vpsravd vpsllvq vpsrlvq'.split():
+        # counts come from 'vcount' only: given a count with high bits set and a low byte under the width, Rosetta
+        # shifts by the low byte where the manual (and the lifter) give 0
+        add(f'{op} ymm1, ymm2, ymm3', 0, 'vcount'); add(f'{op} xmm1, xmm2, xmm3', 0, 'vcount'); add(f'{op} ymm4, ymm5, ymm3', 0, 'vcount')
+    for op, w in (('bw', 64), ('bd', 32), ('bq', 16), ('wd', 64), ('wq', 32), ('dq', 64)):
+        for s in 'sz':
+            add(f'vpmov{s}x{op} ymm1, xmm2'); add(f'vpmov{s}x{op} ymm1, ' + {64: x, 32: q, 16: d}[w]); add(f'vpmov{s}x{op} ymm2, xmm2')
+    for op in 'fmadd fmsub fnmadd fnmsub'.split():
+        for f in ('132', '213', '231'):
+            add(f'v{op}{f}ps ymm1, ymm2, ymm3'); add(f'v{op}{f}pd xmm1, xmm2, {x}'); add(f'v{op}{f}ss xmm1, xmm2, xmm3')
+            add(f'v{op}{f}sd xmm1, xmm2, {q}'); add(f'v{op}{f}pd ymm1, ymm1, ymm1')
+    for op in 'fmaddsub fmsubadd'.split():
+        for f in ('132', '213', '231'):
+            add(f'v{op}{f}ps ymm1, ymm2, ymm3'); add(f'v{op}{f}pd xmm1, xmm2, xmm3')
+    for p in ('eq lt le unord neq nlt nle ord eq_uq nge ngt false neq_oq ge gt true eq_os lt_oq le_oq unord_s neq_us nlt_uq '
+              'nle_uq ord_s eq_us nge_uq ngt_uq false_os neq_os ge_oq gt_oq true_us').split():
+        add(f'vcmp{p}ps ymm1, ymm2, ymm3'); add(f'vcmp{p}sd xmm1, xmm2, xmm3')
+    for t in ('vpgatherdd ymm1, dword ptr [rbx + 4*ymm2 + 8], ymm3', 'vpgatherdd xmm1, dword ptr [rbx + 4*xmm2 + 8], xmm3',
+              'vpgatherdq ymm1, qword ptr [rbx + 2*xmm2 + 8], ymm3', 'vgatherdps ymm1, dword ptr [rbx + 4*ymm2], ymm3',
+              'vgatherdpd xmm1, qword ptr [rbx + 1*xmm2 + 16], xmm3'):
+        add(t, 0, 'gidxd')
+    for t in ('vpgatherqq ymm1, qword ptr [rbx + 4*ymm2 + 8], ymm3', 'vpgatherqd xmm1, dword ptr [rbx + 2*ymm2], xmm3',
+              'vgatherqps xmm1, dword ptr [rbx + 4*xmm2 + 8], xmm3', 'vgatherqpd ymm1, qword ptr [rbx + 4*ymm2 + 8], ymm3'):
+        add(t, 0, 'gidxq')
+    u = AF | PF
+    for t in ('andn eax, ecx, edx', 'andn rax, rcx, ' + q, 'blsi eax, ecx', 'blsi rax, ' + q, 'blsmsk eax, ecx', 'blsmsk rax, rdx',
+              'blsr eax, ecx', 'blsr rax, rdx', 'blsr eax, eax'):
+        add(t, u)
+    for t in ('bextr rax, rdx, rcx', 'bextr eax, edx, ecx'):
+        add(t, u | SF, 'cl')
+    for t in ('bzhi rax, rdx, rcx', 'bzhi eax, edx, ecx', 'sarx rax, rdx, rcx', 'shlx eax, edx, ecx', 'shrx rax, ' + q + ', rcx',
+              'sarx eax, edx, ecx'):
+        add(t, u, 'cl')
+    for t in ('mulx r8, r9, r10', 'mulx eax, ecx, r11d', 'mulx rax, rax, r10', 'mulx r8, r9, ' + q, 'pdep rax, rcx, rdx',
+              'pdep eax, ecx, edx', 'pext rax, rcx, rdx', 'pext eax, ecx, ' + d, 'rorx rax, rcx, 13', 'rorx eax, ecx, 31', 'rorx eax, ecx, 0'):
+        add(t)
+
 def pack_state(st):
-    r, fl, mx, x, mem, (top, fcw, fsw, tag, fst) = st
-    return struct.pack('<16QQII', *r, fl, mx, 0) + b''.join(x) + mem + struct.pack('<IHH8B8d', top, fcw, fsw, *tag, *fst)
+    r, fl, mx, x, mem, (top, fcw, fsw, tag, fst), yh = st
+    return struct.pack('<16QQII', *r, fl, mx, 0) + b''.join(x) + mem + struct.pack('<IHH8B8d', top, fcw, fsw, *tag, *fst) + b''.join(yh)
 
 
-SSZ = 16 * 8 + 8 + 8 + 256 + MEM + 80
+SSZ = 16 * 8 + 8 + 8 + 256 + MEM + 80 + 256   # ... x87, then the ymm upper halves
+YO = 400 + MEM + 80
 RSZ = SSZ + 8
 
 
@@ -420,7 +551,8 @@ def unpack_result(b):
     mem = b[400:400 + MEM]
     f = struct.unpack_from('<IHH8B8d', b, 400 + MEM)
     fault, path = struct.unpack_from('<II', b, SSZ)
-    return list(r[:16]), r[16], r[17], x, mem, fault, (f[0], f[1], f[2], f[3:11], f[11:19]), path
+    yh = [b[YO + 16 * k:YO + 16 + 16 * k] for k in range(16)]
+    return list(r[:16]), r[16], r[17], x, mem, fault, (f[0], f[1], f[2], f[3:11], f[11:19]), path, yh
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -500,7 +632,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     rnd = random.Random(1)
     all_cases = []   # (mode, text, undef, approx, run bytes, states, slot, taken offset)
-    CODE64 = 0x300100000   # where cert_x86 puts case k: CODE64 + 64 k (the lifted 64-bit cases use the same addresses)
+    CODE64 = 0x7100100000   # where cert_x86 puts case k: CODE64 + 64 k (the lifted 64-bit cases use the same addresses)
     n32 = 0
     for mode in (32, 64):
         cs = cases(mode)
@@ -541,6 +673,8 @@ def main():
         files = lf.emit(f'c{mode}', out)
         with open(os.path.join(out, 'cert_cases.h'), 'w') as f:
             f.write(f'#include "c{mode}.h"\n#define CERT_N {len(texts)}\n')
+            # the shared header declares no blocks (each shard declares the ones it calls): declare the entries here
+            f.write(''.join(f'void {lf.B(64 * k)}(cpu_t *c);\n' for k in range(len(texts))))
             f.write('static void (*const cert_fn[])(cpu_t *) = {' + ', '.join(lf.B(64 * k) for k in range(len(texts))) + '};\n')
             f.write('static const uint64_t cert_next[] = {' + ', '.join(
                 f'{base + 64 * k + rw.insns[64 * k].size:#x}ull' for k in range(len(texts))) + '};\n')
@@ -601,6 +735,8 @@ def main():
     y = list(x); top, fcw, fsw, tag, st = x[6]; st = list(st); j = next(j for j in range(8) if not tag[j]); st[j] = st[j] * 2 + 1
     y[6] = (top, fcw, fsw, tag, st)
     assert compare(all_cases[0][0], x, tuple(y), 0, False), 'the comparison misses a changed x87 register'
+    y = list(x); yy = list(x[8]); yy[3] = bytes([yy[3][0] ^ 1]) + yy[3][1:]; y[8] = yy
+    assert compare(all_cases[0][0], x, tuple(y), 0, False), 'the comparison misses a changed ymm upper half'
     for mode, t, diffs in bad:
         s, d = diffs[0]
         print(f'DIFF ({mode}-bit) {t}: {len(diffs)}/{NST} states; state {s}: {d}')
@@ -627,12 +763,16 @@ int main(int argc, char **argv) { static _Alignas(64) uint8_t b[64]; int k = ato
     print('control: a plain arm64 atomic at the misaligned offsets faults (2, 4, 8 bytes and a compare-exchange), so those forms ran the locked fallback')
     for k, (_, why) in KNOWN.items():
         print(f'not compared, {k}: {why}')
+    print('not compared, the sign of a NaN out of ' + ', '.join(NAN_KNOWN) + ': Rosetta flips it, the manual passes it unchanged')
     return 1 if bad or unlifted else 0
 
 
 def compare(mode, x, a, undef, approx):
-    xr, xf, xm, xx, xmem, xfault, xs87, xpath = x
-    ar, af, am, ax, amem, afault, as87, apath = a
+    xr, xf, xm, xx, xmem, xfault, xs87, xpath, xy = x
+    ar, af, am, ax, amem, afault, as87, apath, ay = a
+    if undef & NANSIGN:
+        w = 8 if undef & NAN64 else 4
+        xx, ax, xy, ay = nan_unsign(xx, w), nan_unsign(ax, w), nan_unsign(xy, w), nan_unsign(ay, w)
     if xfault or afault:
         if xfault == afault:
             return None
@@ -656,6 +796,8 @@ def compare(mode, x, a, undef, approx):
             if approx and not undef & X87 and close(xx[k], ax[k]):
                 continue
             out.append(f'xmm{k} {xx[k][::-1].hex()} vs {ax[k][::-1].hex()}')
+        if xy[k] != ay[k] and not (approx and not undef & X87 and close(xy[k], ay[k])):
+            out.append(f'ymm{k} upper {xy[k][::-1].hex()} vs {ay[k][::-1].hex()}')
     if xmem != amem:
         o = next(i for i in range(MEM) if xmem[i] != amem[i])
         out.append(f'memory at +{o} {xmem[o]:02x} vs {amem[o]:02x}')

@@ -12,13 +12,14 @@
 #include <sys/mman.h>
 
 #define BUF32 0x10000000ull
-#define BUF64 0x300000000ull
-#define CODE64 0x300100000ull
+#define BUF64 0x7100000000ull   /* macOS 27 gives arm64 nothing below 0x7000000000 */
+#define CODE64 0x7100100000ull
 #define MEM 512
 /* x87: top of stack, control word, C0-C3 (status word bits 0x4700), tags by physical register (1 = empty), and the
    registers by physical number as doubles (the lifter keeps doubles; the cases run with 53-bit precision) */
 typedef struct { uint64_t r[16], fl; uint32_t mx, pad; uint8_t x[16][16]; uint8_t mem[MEM];
-                 uint32_t top; uint16_t fcw, fsw; uint8_t tag[8]; double st[8]; } state;
+                 uint32_t top; uint16_t fcw, fsw; uint8_t tag[8]; double st[8]; uint8_t yh[16][16]; } state;
+_Static_assert(__builtin_offsetof(state, yh) == 992, "the ymm upper halves sit at +992 (the loads below)");
 typedef struct { state s; uint32_t fault, path; } result;   /* path: 1 = a branch went to its target */
 
 state g_in, g_out; uint64_t g_host_rsp, g_target; uint32_t g_mx_default = 0x1f80; uint8_t g_taken;
@@ -31,6 +32,8 @@ __asm__(".intel_syntax noprefix\n.text\n.globl _run_case\n_run_case:\n"
         " fxrstor [rip + _g_fx]\n ldmxcsr [rip + _g_in + 136]\n"
 #define XL(k) " movdqu xmm" #k ", [rip + _g_in + 144 + 16 * " #k "]\n"
         XL(0) XL(1) XL(2) XL(3) XL(4) XL(5) XL(6) XL(7) XL(8) XL(9) XL(10) XL(11) XL(12) XL(13) XL(14) XL(15)
+#define YL(k) " vinserti128 ymm" #k ", ymm" #k ", xmmword ptr [rip + _g_in + 992 + 16 * " #k "], 1\n"
+        YL(0) YL(1) YL(2) YL(3) YL(4) YL(5) YL(6) YL(7) YL(8) YL(9) YL(10) YL(11) YL(12) YL(13) YL(14) YL(15)
         " push qword ptr [rip + _g_in + 128]\n popfq\n"
         " mov rcx, [rip + _g_in + 8]\n mov rdx, [rip + _g_in + 16]\n mov rbx, [rip + _g_in + 24]\n"
         " mov rbp, [rip + _g_in + 40]\n mov rsi, [rip + _g_in + 48]\n mov rdi, [rip + _g_in + 56]\n"
@@ -46,6 +49,8 @@ __asm__(".intel_syntax noprefix\n.text\n.globl _run_case\n_run_case:\n"
         " mov rsp, [rip + _g_host_rsp]\n pushfq\n pop qword ptr [rip + _g_out + 128]\n stmxcsr [rip + _g_out + 136]\n"
 #define XS(k) " movdqu [rip + _g_out + 144 + 16 * " #k "], xmm" #k "\n"
         XS(0) XS(1) XS(2) XS(3) XS(4) XS(5) XS(6) XS(7) XS(8) XS(9) XS(10) XS(11) XS(12) XS(13) XS(14) XS(15)
+#define YS(k) " vextracti128 xmmword ptr [rip + _g_out + 992 + 16 * " #k "], ymm" #k ", 1\n"
+        YS(0) YS(1) YS(2) YS(3) YS(4) YS(5) YS(6) YS(7) YS(8) YS(9) YS(10) YS(11) YS(12) YS(13) YS(14) YS(15)
         " fxsave [rip + _g_fxo]\n fninit\n cld\n ldmxcsr [rip + _g_mx_default]\n"
         " pop r15\n pop r14\n pop r13\n pop r12\n pop rbp\n pop rbx\n ret\n"
         /* a branch case's target: note it (a store changes no flag or register) and finish as above */

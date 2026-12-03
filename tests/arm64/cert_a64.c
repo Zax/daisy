@@ -10,10 +10,10 @@
 #include <sys/mman.h>
 
 #define BUF32 0x10000000ull
-#define BUF64 0x300000000ull
+#define BUF64 0x7100000000ull   /* macOS 27 gives arm64 nothing below 0x7000000000 */
 #define MEM 512
 typedef struct { uint64_t r[16], fl; uint32_t mx, pad; uint8_t x[16][16]; uint8_t mem[MEM];
-                 uint32_t top; uint16_t fcw, fsw; uint8_t tag[8]; double st[8]; } state;   /* as cert_x86.c */
+                 uint32_t top; uint16_t fcw, fsw; uint8_t tag[8]; double st[8]; uint8_t yh[16][16]; } state;   /* as cert_x86.c */
 typedef struct { state s; uint32_t fault, path; } result;
 enum { F_NONE, F_ILL, F_SEGV, F_DIV, F_UNLIFTED = 9, F_TRAP = 10, F_WRONG_NEXT = 20 };
 
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
             memset(&c, 0, sizeof c);
             for (int i = 0; i < NGREG; i++) c.r[i] = (greg_t)in.r[i];
             c.fop = FOP(F_RAW, 2); c.fres = in.fl & FL_ARITH; c.df = (in.fl >> 10) & 1;
-            c.mxcsr = in.mx; for (int i = 0; i < NXMM; i++) memcpy(&c.x[i], in.x[i], 16);
+            c.mxcsr = in.mx; for (int i = 0; i < NXMM; i++) { memcpy(&c.x[i], in.x[i], 16); memcpy(&c.yh[i], in.yh[i], 16); }
             c.top = in.top & 7; c.fcw = in.fcw; c.fsw = in.fsw & 0x4700; memcpy(c.ftag, in.tag, 8); memcpy(c.st, in.st, 64);
             memcpy(mem, in.mem, MEM);
             g_fault = 0;
@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
                 r.s = in;   /* registers this guest width does not have keep their input values */
                 for (int i = 0; i < NGREG; i++) r.s.r[i] = c.r[i];
                 r.s.fl = f_all(c.fop, c.fres, c.fa, c.fb, c.fcf) | 0x202u | c.df << 10;
-                r.s.mx = c.mxcsr; for (int i = 0; i < NXMM; i++) memcpy(r.s.x[i], &c.x[i], 16);
+                r.s.mx = c.mxcsr; for (int i = 0; i < NXMM; i++) { memcpy(r.s.x[i], &c.x[i], 16); memcpy(r.s.yh[i], &c.yh[i], 16); }
                 memcpy(r.s.mem, mem, MEM);
                 r.s.top = c.top & 7; r.s.fcw = c.fcw; r.s.fsw = c.fsw & 0x4700; memcpy(r.s.tag, c.ftag, 8);
                 for (int k = 0; k < 8; k++) r.s.st[k] = c.ftag[k] ? 0 : c.st[k];
