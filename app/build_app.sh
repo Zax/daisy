@@ -50,6 +50,7 @@ P
 # codesign --deep does not reach loose executables in Resources, and Apple silicon kills an arm64 binary that is
 # unsigned or whose signature no longer matches (Rosetta lets an x86_64 one run): the interpreters were edited above,
 # 7zz comes unsigned, and capstone's library is copied from a wheel
+strip -x "$C/MacOS/DAISY" "$C/Resources/bin/hlslc"   # no local symbol names in what ships (as release builds do)
 for f in "$C"/Resources/py/*/bin/python3.12 "$C"/Resources/py/*/lib/python3.12/site-packages/capstone/lib/libcapstone.dylib "$C/Resources/bin/7zz" "$C/Resources/bin/hlslc"; do
     codesign -s - -f "$f" || { echo "could not sign $f" >&2; exit 1; }
 done

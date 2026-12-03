@@ -239,7 +239,7 @@ W64(HID, HidD_GetProductString, int, void *h, void *b, uint32_t n) { err(6); ret
 W64(HID, HidP_GetCaps, uint32_t, void *p, void *c) { return 0xC0110001u; }   /* HIDP_STATUS_INVALID_PREPARSED_DATA */
 W64(HID, HidP_GetValueCaps, uint32_t, int t, void *c, uint16_t *n, void *p) { if (n) *n = 0; return 0xC0110001u; }
 
-/* ---- 12-01 corpus gaps: each one stopped a program at its first call (MPC-HC, WinMerge, Godot, Luanti, Audacity) */
+/* ---- calls that stopped real programs at their first use (MPC-HC, WinMerge, Godot, Luanti, Audacity) */
 #include <malloc/malloc.h>
 K(LocalReAlloc, void *, void *p, uint64_t n, uint32_t f) {
     if (f & 0x80) return p;                                   /* LMEM_MODIFY: flags only */
@@ -342,7 +342,7 @@ W64(SHLWAPI, StrIsIntlEqualA, int, int cs, const char *a, const char *b, int n) 
 W64(SHLWAPI, StrIsIntlEqualW, int, int cs, const uint16_t *a, const uint16_t *b, int n) {
     for (int i = 0; n < 0 || i < n; i++) { uint16_t x = a[i], y = b[i]; if (!cs) { if (x >= 'A' && x <= 'Z') x += 32; if (y >= 'A' && y <= 'Z') y += 32; } if (x != y) return 0; if (!x) return 1; } return 1; }
 
-/* called by the test set's programs (12-02): a definite answer, each as Windows gives it when the thing is not there */
+/* a definite answer, each as Windows gives it when the thing is not there */
 FAIL(advapi32, LookupAccountNameW, 1332)          /* ERROR_NONE_MAPPED: no such account (Flameshot) */
 FAIL(advapi32, OpenSCManagerW, 5)                 /* access denied: no service manager to open (OBS) */
 W64(advapi32, RegOpenCurrentUser, int, uint32_t a, uint64_t *h) { if (!h) return 87; *h = 0x80000001; return 0; }   /* HKEY_CURRENT_USER */
