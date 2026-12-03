@@ -1390,27 +1390,28 @@ class Lifter:
         # and the linker places its branch islands only there. tools/daisy64.py links it between two markers
         # (a64lift_begin/end), which is how the runtime tells lifted code from its own.
         sect = ''
+        # each file declares only the blocks it names: one header declaring every block was re-read by every file
+        # (ScummVM: 3.7 million blocks, a 256 MB header, 3 GB and most of the time per file, about 4 hours in all)
         with open(os.path.join(outdir, f'{prefix}.h'), 'w') as f:
             f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n')
-            for r in order:
-                f.write(f'__attribute__((visibility("hidden"))) void {self.B(r)}(cpu_t *c);\n')
+        def decls(names): return ''.join(f'__attribute__((visibility("hidden"))) void {n}(cpu_t *c);\n' for n in sorted(names))
+        named = re.compile(r'\b' + re.escape(prefix) + r'_B[0-9a-f]+\b')
         files = []
         for k in range(0, len(order), shard_blocks):
             path = os.path.join(outdir, f'{prefix}_{k // shard_blocks:03d}.c')
             files.append(path)
+            body = ''.join(self.block(r) for r in order[k:k + shard_blocks])
             with open(path, 'w') as f:
-                f.write(gen + f'#include "{prefix}.h"\n' + sect)
-                for r in order[k:k + shard_blocks]:
-                    f.write(self.block(r))
+                f.write(gen + f'#include "{prefix}.h"\n' + decls(set(named.findall(body))) + sect + body)
         # the block map: every block start, sorted by guest address
         with open(os.path.join(outdir, f'{prefix}_map.c'), 'w') as f:
             if self.bits == 32:
-                f.write(gen + f'#include "{prefix}.h"\n#include "pe2.h"\nstatic const pe2_entry map[] = {{\n')
+                f.write(gen + f'#include "{prefix}.h"\n#include "pe2.h"\n' + decls(self.B(r) for r in order) + 'static const pe2_entry map[] = {\n')
                 for r in order:
                     f.write(f'    {{{r + pe.base:#x}u, 0, (uint64_t)(uintptr_t){self.B(r)}}},\n')
                 f.write(f'}};\nconst pe2_moddesc {prefix}_mod = {{{pe.base:#x}u, {len(order)}u, map, 0, 0}};\n')
             else:
-                f.write(gen + f'#include "{prefix}.h"\nstatic const a64_entry64 map[] = {{\n')
+                f.write(gen + f'#include "{prefix}.h"\n' + decls(self.B(r) for r in order) + 'static const a64_entry64 map[] = {\n')
                 for r in order:
                     f.write(f'    {{{r + pe.base:#x}ull, {self.B(r)}}},\n')
                 f.write(f'}};\nconst a64_mod64 {prefix}_mod = {{{pe.base:#x}ull, {len(order)}u, map}};\n')
