@@ -1,4 +1,0 @@
-# daisy.sh <secs> <env...>: build, deploy, run
-cd ~/Work/pe2mac; .venv/bin/python -I tools/build.py ~/Work/pe2mac-data/install/BF2 build/client BF2.exe RendDX9.dll d3dx9_25.dll d3dx9_24.dll BF2Audio.dll AIDLL.dll SwiffPlayer.dll BF2VoipServer.dll dice_py.dll Memory.dll msvcp71.dll msvcr71.dll zlib122.dll binkw32.dll PCRegExp.dll TextureAtlasBuilder.dll 2>&1 | grep -E 'error|linked'
-bash tools/mkapp.sh build/client/bf2 build/client/Battlefield2.app "Battlefield 2" >/dev/null && rsync -a build/client/Battlefield2.app/ daisy-host:pe2mac-run/Battlefield2.app/
-s=$1; shift; ssh daisy-host "cd ~/pe2mac-run; rm -f shots/*; bash runapp.sh $s $* PE2_SHOT_DIR=\$HOME/pe2mac-run/shots PE2_SHOT_EVERY=500 >/dev/null; grep -aE 'capture|DInput|CRASH' app.log | cut -c1-90 | head -14; ls shots | tail -1; grep -a '^draw' app.log | sed -E 's/^draw ([0-9]+).*prim ([0-9]+) n ([0-9]+).*(\| st .*)\| sc.*cwm ([0-9a-fx]+).*/\1 p\2 n\3 cwm\5 \4/' | tail -34 | head -14"

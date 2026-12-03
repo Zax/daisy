@@ -25,7 +25,7 @@ First commit 11-23 20:32, 3D world 11-24 ~02:00, playable bundle 03:24: about 7 
 | 1 | Get files out of the installer (InstallShield overlay -> cab, DirectX cabs for d3dx9) | tools/isx_stream.py, unshield, install_layout.py | By hand |
 | 2 | Check the exe: bits, sections, relocations, packed or not | tools/pe_info.py, pe_imports.py | Auto, verdict by hand |
 | 3 | Find every module needed + every OS function (client: 12 binaries + d3dx9_25, 561 functions) | tools/closure.py, osimports.py | Auto; LoadLibrary DLLs added by hand (final list: 16 modules) |
-| 4 | Census of instruction types (1.51M in BF2.exe; x87 is the hard part) | tools/mn_census.py | Auto |
+| 4 | Census of instruction types (1.51M in BF2.exe; x87 is the hard part) | one-off census (done) | Auto |
 | 5 | Find all code: entries, relocation targets, candidates judged on their own bodies, repeated to a fixed point | pe2mac/rewrite.py | Auto |
 | 6 | Rewrite x86-32 to x86-64 ahead of time; ~95% of instructions emitted unchanged | pe2mac/rewrite.py | Auto |
 | 7 | Assemble + link all modules and the runtime into one Mach-O, cached per module (~90 s cold) | tools/build.py (clang, lld) | Auto; module list by hand |
