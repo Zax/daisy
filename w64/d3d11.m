@@ -192,6 +192,8 @@ static uint64_t fnv(const uint8_t *p, uint64_t n) { uint64_t h = 0xcbf29ce484222
    rewrites it to Metal source, and the system compiles that. The program holds no shader rewriter. */
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 extern char **environ;
 /* the helper runs once for the whole session (dxone.py --serve): one request line out, one answer line back */
 static pthread_mutex_t g_helper_lock = PTHREAD_MUTEX_INITIALIZER;

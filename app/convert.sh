@@ -360,6 +360,15 @@ if [ "$bits" = 64 ] && grep -qail 'd3d11\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
             || { echo "FAILED: could not add the HLSL compiler"; exit 1; }
     fi
 fi
+# Direct3D 12: the app carries Apple's shader converter (conv12 and its library), so a shader the program creates for the
+# first time is converted then (w64/d3d12.h conv12_now) instead of after a learning run and a second conversion
+if [ "$bits" = 64 ] && grep -qail 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
+    H12="$B/$n.app/Contents/Helpers"; F12="$B/$n.app/Contents/Frameworks"; mkdir -p "$H12" "$F12"
+    cp "$K/kit/sc/bin/conv12" "$H12/conv12" && cp "$K/kit/sc/lib/libmetalirconverter.dylib" "$F12/" \
+        && install_name_tool -add_rpath @executable_path/../Frameworks "$H12/conv12" 2>/dev/null \
+        && codesign -s - -f "$H12/conv12" >/dev/null 2>&1 && codesign -s - -f "$F12/libmetalirconverter.dylib" >/dev/null 2>&1 \
+        || { echo "FAILED: could not add the Direct3D 12 shader converter"; exit 1; }
+fi
 echo "PROGRESS 99"
 echo "STAGE Finishing"
 rm -rf "$B"/{src,bin,bin.dSYM,obj,Resources,build.log} "$K/kit/build" "$W"; rm -rf "$D"; mkdir -p "$OUT"; mv "$B" "$D"; chmod 755 "$D"
