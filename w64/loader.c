@@ -354,6 +354,12 @@ void *w64_proc(void *h, const char *fn) {
     return find_native(h, fn);
 }
 const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a - g_mods[i]->base < g_mods[i]->size) return g_mods[i]; return 0; }
+/* the same lookup for a fault report: every pointer is checked readable first (a pipe write fails instead of faulting) */
+static int mod_readable(const void *p, size_t n) { int f[2]; if (pipe(f)) return 0; int ok = write(f[1], p, n) == (ssize_t)n; close(f[0]); close(f[1]); return ok; }
+const w64_mod *w64_mod_at_safe(uint64_t a) {
+    if (g_nmods <= 0 || g_nmods > 4096 || !mod_readable(&g_mods[0], sizeof g_mods[0] * (size_t)g_nmods)) return 0;
+    for (int i = 0; i < g_nmods; i++) if (mod_readable(g_mods[i], sizeof *g_mods[i]) && a - g_mods[i]->base < g_mods[i]->size) return g_mods[i];
+    return 0; }
 int w64_argc; char **w64_argv; const w64_mod *w64_main;
 /* what a library may ask about the program while it loads */
 void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return; w64_argc = argc; w64_argv = argv; w64_main = m; static char a0[300]; const char *w64_exedir(void); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), m->name); if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }

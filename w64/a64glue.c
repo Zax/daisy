@@ -25,6 +25,22 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <mach/mach_time.h>
+#include <spawn.h>
+extern char **environ;
+/* A program that stops on something DAISY cannot run says so on screen, not only in its log: the converted app is
+   usually started from Finder, where nobody reads stderr. osascript is started and left running, so the program can
+   exit at once; W64_NOALERT=1 (the test farm) keeps the report to stderr. Safe to call from the fault handler: it
+   formats into a stack buffer and calls posix_spawn, nothing that takes a lock the faulting code may hold. */
+static void a64_alert(const char *what) {
+    if (getenv("W64_NOALERT")) return;
+    char m[600]; size_t k = 0;
+    for (const char *q = what; *q && k < 400; q++) m[k++] = (*q == '"' || *q == '\\' || *q == '\n') ? '\'' : *q;
+    m[k] = 0;
+    char sc[900]; snprintf(sc, sizeof sc, "display alert \"This program stopped\" message \"%s\\n\\nDAISY cannot run this part of the program yet. "
+        "Please send NullMoth the program's name and this message.\" as critical", m);
+    char *argv[] = {"/usr/bin/osascript", "-e", sc, 0}; pid_t pid; posix_spawn(&pid, argv[0], 0, 0, argv, environ);
+}
+const w64_mod *w64_mod_at(uint64_t a), *w64_mod_at_safe(uint64_t a);   /* w64/loader.c; the safe one checks every pointer first */
 
 typedef struct { const w64_mod *m; const a64_mod64 *code; const uint8_t *img; } a64_reg;
 extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writes it into mods.c */
@@ -222,8 +238,14 @@ RAW(w64_longjmp) {
 
 /* ---------------------------------------------------------------- what lifted code calls */
 void a64_unimpl(cpu_t *c, greg_t a, const char *what) {
-    const w64_mod *m = w64_mod_at(a);
-    fprintf(stderr, "w64: instruction not lifted at %#llx (%s+%#llx): %s\n", (unsigned long long)a, m ? m->name : "?", m ? (unsigned long long)(a - m->base) : 0ull, what);
+    /* the line goes out before anything that could fault: the module lookup once faulted here (sqlite3, pcmpistri) and the
+       program hung in the fault handler instead of reporting */
+    char b[600]; int n = snprintf(b, sizeof b, "w64: instruction not lifted at %#llx: %s\n", (unsigned long long)a, what);
+    if (n > 0) write(2, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1);
+    const w64_mod *m = w64_mod_at_safe(a);
+    n = snprintf(b, sizeof b, "an instruction DAISY cannot translate yet (%s, at %s+%#llx)", what, m ? m->name : "?", m ? (unsigned long long)(a - m->base) : (unsigned long long)a);
+    if (n > 0) { write(2, "w64: ", 5); write(2, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1); write(2, "\n", 1); }
+    a64_alert(b);
     (void)c; fflush(0); _exit(74);
 }
 void a64_trap(cpu_t *c, greg_t a, int kind) {
@@ -380,16 +402,21 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
         uc->uc_mcontext->__ss.__x[0] = (uint64_t)(uintptr_t)t_cpu; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_av;
         return;
     }
-    const w64_mod *m = t_cpu ? w64_mod_at(t_cpu->eip) : 0;
+    /* a fault inside this handler (SA_NODEFER lets it re-enter) ends the program with what is known, never a loop:
+       sqlite3 once spun here for good, with SIGSEGV blocked, re-faulting on a module lookup */
+    static __thread int depth; if (depth++) { static const char t[] = "w64: a second fault while reporting a fault; stopping\n"; write(2, t, sizeof t - 1); _exit(139); }
+    const w64_mod *m = t_cpu ? w64_mod_at_safe(t_cpu->eip) : 0;
     /* snprintf + write, never fprintf: the fault can land inside a stdio call that holds stderr's lock (NXEngine on
        arm64 faulted inside the unlifted-instruction report), and fprintf here then waits on it forever */
     char b[400]; int n = snprintf(b, sizeof b, "w64: fault (signal %d) at %#llx, address %p; the program was last dispatched at %#llx (%s+%#llx)\n", s,
             (unsigned long long)pc, si->si_addr, t_cpu ? (unsigned long long)t_cpu->eip : 0ull, m ? m->name : "?", m && t_cpu ? (unsigned long long)(t_cpu->eip - m->base) : 0ull);
     if (n > 0) write(2, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1);
-    sigaction(s, &g_prev[s], 0);
+    n = snprintf(b, sizeof b, "it crashed (signal %d) in %s+%#llx", s, m ? m->name : "DAISY's runtime", m && t_cpu ? (unsigned long long)(t_cpu->eip - m->base) : (unsigned long long)pc);
+    if (n > 0) a64_alert(b);
+    depth = 0; sigaction(s, &g_prev[s], 0);
 }
 void w64_seh_thread(void) { stack_t ss = {malloc(65536), 65536, 0}; sigaltstack(&ss, 0); }
 void w64_seh_init(void) {
-    struct sigaction a = {0}; a.sa_sigaction = on_fault; a.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&a.sa_mask);
+    struct sigaction a = {0}; a.sa_sigaction = on_fault; a.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER; sigemptyset(&a.sa_mask);
     int s[] = {SIGSEGV, SIGBUS}; for (int i = 0; i < 2; i++) sigaction(s[i], &a, &g_prev[s[i]]);
 }

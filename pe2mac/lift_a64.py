@@ -1558,11 +1558,11 @@ class Lifter:
                 lines, ends = self.insn(rva, i)
             except Unlifted as e:
                 self.unimpl[str(e)].append(i.address)
-                self.vexmiss += opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED
+                self.vexmiss += (opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED) or i.mnemonic in SSE42_STR
                 lines, ends = stop, True
             except (KeyError, IndexError, AttributeError, ValueError, TypeError) as e:
                 self.unimpl[f'{i.mnemonic}:{type(e).__name__}'].append(i.address)
-                self.vexmiss += opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED
+                self.vexmiss += (opcode_byte(i) in (0xc4, 0xc5) and i.mnemonic not in VEX_UNOFFERED) or i.mnemonic in SSE42_STR
                 lines, ends = stop, True
             out += ['    ' + ln for ln in lines]
             if ends:
@@ -2293,6 +2293,10 @@ IMM_HI = {'blendps': 4, 'blendpd': 2, 'shufpd': 2, 'mpsadbw': 3, 'pblendd': 4, '
 VEX_UNOFFERED = {'vaesenc', 'vaesenclast', 'vaesdec', 'vaesdeclast', 'vaesimc', 'vaeskeygenassist', 'vpclmulqdq', 'vcvtph2ps',
                  'vcvtps2ph', 'vgf2p8affineqb', 'vgf2p8affineinvqb', 'vgf2p8mulb', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd', 'vpdpwssds',
                  'vpmadd52luq', 'vpmadd52huq', 'vpcmpestri', 'vpcmpestrm', 'vpcmpistri', 'vpcmpistrm'}
+# SSE4.2 string compares are not lifted and cpuid leaves sse4.2 off, but a program's runtime takes AVX to mean sse4.2
+# too (the Microsoft C runtime's strrchr runs pcmpistri once AVX is offered: sqlite3 hung there), so one of these
+# left unlifted turns AVX off for the image like an unlifted VEX instruction
+SSE42_STR = {'pcmpestri', 'pcmpestrm', 'pcmpistri', 'pcmpistrm'}
 LEGACY_PREFIX = {0x66, 0x67, 0xf2, 0xf3, 0x2e, 0x36, 0x3e, 0x26, 0x64, 0x65, 0xf0}
 
 
