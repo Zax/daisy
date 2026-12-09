@@ -205,6 +205,16 @@ W64(ADVAPI32, RegCreateKeyExA, int32_t, void *k, const char *s, uint32_t r, char
 W64(ADVAPI32, BuildExplicitAccessWithNameA, void, uint8_t *e, char *n, uint32_t p, uint32_t m, uint32_t i) { if (e) memset(e, 0, 48); }
 W64(ADVAPI32, SetEntriesInAclA, uint32_t, uint32_t c, void *l, void *o, void **n) { if (n) *n = 0; return 50; }
 W64(ole32, CoFreeUnusedLibraries, void, void) {}
+/* the thread's COM context: Unity IL2CPP asks for it to learn the thread's apartment, and on Windows without
+   CoInitialize the answer is CO_E_NOTINITIALIZED. Answered S_OK by the missing stub, the token stayed 0 and the
+   program called through it */
+W64(ole32, CoGetContextToken, uint32_t, uint64_t *t) { if (t) *t = 0; return 0x800401f0u; }
+/* the Windows 8 pointer functions, as on a PC with no touch screen or pen: Unity 2022 looks them up by name and calls
+   GetPointerDevices without checking it was found */
+W64(user32, GetPointerDevices, int, uint32_t *n, void *d) { if (n) *n = 0; return 1; }
+W64(user32, GetPointerTouchInfo, int, uint32_t id, void *i) { err(87); return 0; }
+W64(user32, GetPointerTouchInfoHistory, int, uint32_t id, uint32_t *n, void *i) { if (n) *n = 0; err(87); return 0; }
+W64(user32, GetPointerPenInfoHistory, int, uint32_t id, uint32_t *n, void *i) { if (n) *n = 0; err(87); return 0; }
 W64(bink2w64, BinkNextFrame, void, void *b) {} W64(bink2w64, BinkClose, void, void *b) {} W64(bink2w64, BinkPause, int, void *b, int p) { return 0; }
 W64(bink2w64, BinkCopyToBuffer, int, void *b, void *d, int p, uint32_t h, uint32_t x, uint32_t y, uint32_t f) { return 0; }
 W64(bink2w64, BinkGoto, void, void *b, uint32_t f, int32_t g) {} W64(bink2w64, BinkSetVolume, void, void *b, uint32_t t, int32_t v) {}

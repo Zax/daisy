@@ -49,7 +49,9 @@ W64(msvcrt, abort, void, void) { abort(); }
 W64(msvcrt, _time64, int64_t, int64_t *t) { int64_t v = time(0); if (t) *t = v; return v; }
 void *w64_module(const char *), *w64_proc(void *, const char *);
 W64(KERNEL32, GetModuleHandleA, void *, const char *n) { return n ? w64_module(n) : 0; }
-W64(KERNEL32, GetProcAddress, void *, void *h, const char *n) { return w64_proc(h, n); }
+/* W64_MISSING=1 also reports a function a program looks up by name and does not get: a program that calls it
+   without checking stops at address 0, with no other trace of what it wanted */
+W64(KERNEL32, GetProcAddress, void *, void *h, const char *n) { void *f = w64_proc(h, n); if (!f && getenv("W64_MISSING")) { char o[16]; if ((uint64_t)n < 0x10000) snprintf(o, 16, "#%u", (unsigned)(uint64_t)n); fprintf(stderr, "w64: GetProcAddress(%p, %s) found nothing\n", h, (uint64_t)n < 0x10000 ? o : n); } return f; }
 W64(KERNEL32, LoadLibraryW, void *, const uint16_t *n) { char b[1024]; int i = 0; for (; n[i] && i < 1023; i++) b[i] = (char)n[i]; b[i] = 0; return w64_module(b); }
 W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 6 || f == 10 || f == 13 || f == 17; }   /* SSE, SSE2, SSE3, XSAVE */
 W64(KERNEL32, IsDBCSLeadByteEx, int, uint32_t cp, uint8_t c) { return 0; }
