@@ -163,6 +163,11 @@ static obj *view(int kind, const char *iface, obj *r) { obj *o = mk(kind, iface,
 static id<MTLTexture> tview(obj *r, uint32_t fmt, MTLTextureType ty, uint32_t m, uint32_t nm, uint32_t s, uint32_t ns) {
     MTLPixelFormat pf = r->bind & 0x40 ? r->tex.pixelFormat : fi(fmt, 0).pf; if (pf == MTLPixelFormatInvalid) pf = r->tex.pixelFormat;
     if (r->bind & 0x40 && (fmt == 47 || fmt == 22)) pf = MTLPixelFormatX32_Stencil8;
+    /* Direct3D takes -1 for "all the levels / slices that are left" (a 3D texture's UAV with WSize -1); Metal asserts
+       on a range past the texture, and a 3D texture has one slice there */
+    { uint32_t ms = r->tex.textureType == MTLTextureType3D ? 1 : (uint32_t)r->tex.arrayLength * (r->tex.textureType == MTLTextureTypeCube || r->tex.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+      if (r->tex.textureType == MTLTextureType3D || s >= ms) s = 0; if (ns > ms - s) ns = ms - s;
+      uint32_t mm = (uint32_t)r->tex.mipmapLevelCount; if (m >= mm) m = 0; if (nm > mm - m) nm = mm - m; }
     if (pf == r->tex.pixelFormat && ty == r->tex.textureType && !m && nm == r->mips && !s && ns == r->arr) return [r->tex retain];
     return [r->tex newTextureViewWithPixelFormat:pf textureType:ty levels:NSMakeRange(m, nm) slices:NSMakeRange(s, ns)]; }
 /* what a view made without a description describes: the whole resource */
@@ -286,9 +291,15 @@ M(ID3D11Query, GetDesc, void, obj *q, uint32_t *d) { d[0] = q->qtype; d[1] = 0; 
 /* D3D11_DEPTH_STENCIL_VIEW_DESC: format, dimension (2D = 3, 2D array = 4, 2DMS = 5), flags, then mip / first slice / count */
 M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
 M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; return 0; }
-M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) { fmtinfo q = fi(f, 0); int vx = vf(f) != MTLVertexFormatInvalid; if (q.pf == MTLPixelFormatInvalid && !vx) { *o = 0; return E_FAIL; } int dep = f == 20 || f == 40 || f == 45 || f == 55; *o = (vx ? 2 : 0) | (q.pf ? 0x70 | 0x100 | 0x200 | 0x400 | 0x800 : 0) | (dep ? 0x10000 : q.blk == 1 && q.pf ? 0x4000 | 0x8000 | 0x200000 | 0x400000 | 0x1000 : 0) | (f == 57 || f == 42 ? 4 : 0) | 0x800000; return 0; }
+M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) { fmtinfo q = fi(f, 0); int vx = vf(f) != MTLVertexFormatInvalid; if (q.pf == MTLPixelFormatInvalid && !vx) { *o = 0; return E_FAIL; } int dep = f == 20 || f == 40 || f == 45 || f == 55; *o = (vx ? 2 : 0) | (q.pf ? 0x70 | 0x100 | 0x200 | 0x400 | 0x800 : 0) | (dep ? 0x10000 : q.blk == 1 && q.pf ? 0x4000 | 0x8000 | 0x200000 | 0x400000 | 0x1000 : 0) | (f == 57 || f == 42 ? 4 : 0) | 0x800000
+        | (q.pf && !dep && q.blk == 1 ? 0x4000000 : 0);   /* TYPED_UNORDERED_ACCESS_VIEW: Unity makes a random-write render texture only in a format that says so */
+    return 0; }
 M(ID3D11Device, CheckMultisampleQualityLevels, uint32_t, obj *t, uint32_t f, uint32_t n, uint32_t *o) { *o = n && [g_dev supportsTextureSampleCount:n] && fi(f, 0).pf ? 1 : 0; return 0; }
-M(ID3D11Device, CheckFeatureSupport, uint32_t, obj *t, uint32_t f, void *d, uint32_t n) { memset(d, 0, n); if (f == 4) ((uint32_t *)d)[0] = 1;
+M(ID3D11Device, CheckFeatureSupport, uint32_t, obj *t, uint32_t f, void *d, uint32_t n) { uint32_t in = n >= 4 ? ((uint32_t *)d)[0] : 0; memset(d, 0, n); if (f == 4) ((uint32_t *)d)[0] = 1;
+    /* FORMAT_SUPPORT and FORMAT_SUPPORT2 ask about the format given in the first field, which stays: the second answers
+       (FORMAT_SUPPORT2: typed UAV load and store, which Metal does for the uncompressed colour formats) */
+    if ((f == 2 || f == 3) && n >= 8) { ((uint32_t *)d)[0] = in; if (f == 2) w_ID3D11Device_CheckFormatSupport(t, in, (uint32_t *)d + 1); else { fmtinfo q = fi(in, 0); if (q.pf && q.blk == 1) ((uint32_t *)d)[1] = 0x40 | 0x80; } }
+    if (f == 14 && n >= 8) ((uint32_t *)d)[1] = 1;   /* D3D11_OPTIONS2: TypedUAVLoadAdditionalFormats */
     /* D3D11_OPTIONS: ConstantBufferOffsetting (field 7; *SetConstantBuffers1 keeps the offsets). Qt Quick's smoke test refuses D3D11 without it */
     if (f == 5 && n >= 32) ((uint32_t *)d)[7] = 1;
     return 0; }
