@@ -89,14 +89,73 @@ base = 0x200000000 if ARCH == 'x86_64' else 0x10000000000
 # compile, and one per core on a 16 GB Mac with 10 cores would swap
 JOBS = int(os.environ.get('DAISY_JOBS') or 0) or max(1, min(os.cpu_count() or 4, os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (2 << 30)))
 def progress(stage, done, total): print('@P %s %.4f' % (stage, min(1.0, done / total) if total else 1.0), flush=True)   # read by app/convert.sh for the progress bar
+# arm64: a lifted module's compiled objects are kept between conversions (DAISY_CACHE, default ~/Library/Caches/DAISY,
+# folder a64), so converting a game again lifts and compiles only what changed. A large Unity IL2CPP game (28 million
+# instructions in 15 modules) took 20 minutes lifting and 40 compiling on an M2 Pro, every time, for a one-line change
+# in the runtime. A module is reused when its file, its prefix and base, the lifter, the headers its C includes, this
+# script (the compile flags), the compiler and the lifter's settings are all the same. DAISY_A64_CACHE=0 turns it off;
+# DAISY_A64_CACHE_GB caps its size (default 16; the oldest modules go first).
+A64C = None; a64_cached = {}; a64_fresh = {}
+if ARCH == 'arm64' and os.environ.get('DAISY_A64_CACHE', '1') != '0':
+    A64C = os.path.join(os.environ.get('DAISY_CACHE') or os.path.expanduser('~/Library/Caches/DAISY'), 'a64')
+    _h = hashlib.sha256(b'a64 objects 1\n')
+    _deps = [os.path.abspath(__file__), H + '/runtime/arm64/x86cpu.h'] + sorted(os.path.join(r, f) for d in ('pe2mac', 'w64') for r, _, fs in os.walk(H + '/' + d) for f in fs if f.endswith(('.py', '.h')))
+    for _f in _deps: _h.update(os.path.relpath(_f, H).encode() + b'\0' + open(_f, 'rb').read() + b'\0')
+    _h.update(subprocess.run(['clang', '--version'], capture_output=True, text=True).stdout.encode())
+    for _v in ('DAISY_A64_PRECISE', 'DAISY_A64_UNALIGNED', 'MACOSX_DEPLOYMENT_TARGET'): _h.update(f'{_v}={os.environ.get(_v, "")}\n'.encode())
+    A64V = _h.hexdigest()
+def a64_key(path, pfx, b):
+    if not A64C: return None
+    h = hashlib.sha256(f'{A64V} {pfx} {b}\n'.encode())
+    with open(path, 'rb') as f:
+        for c in iter(lambda: f.read(1 << 20), b''): h.update(c)
+    return h.hexdigest()[:40]
+def a64_reuse(k, pfx):
+    """a module kept by an earlier conversion: its image and descriptor go to src, its objects are linked in later"""
+    e = f'{A64C}/{k}'
+    if not k or not os.path.isfile(e + '/srcs'): return False
+    for x in ('.img', '.s', '.flags'): shutil.copy(f'{e}/{pfx}{x}', f'{B}/src/{pfx}{x}')
+    a64_cached[pfx] = (e, open(e + '/srcs').read().split('\n')); os.utime(e)
+    print(open(e + '/msg').read().rstrip() + ' (kept from an earlier conversion)', flush=True); return True
+def a64_keep(srcs):
+    """after a successful compile: each module lifted this time is kept, its objects hard-linked (no copy)"""
+    os.makedirs(A64C, exist_ok=True)
+    for pfx, (k, msg) in a64_fresh.items():
+        e = f'{A64C}/{k}'; t = f'{e}.{os.getpid()}'
+        if os.path.isdir(e): continue
+        try:
+            shutil.rmtree(t, ignore_errors=True); os.makedirs(t)
+            for x in ('.img', '.s', '.flags'): shutil.copy(f'src/{pfx}{x}', f'{t}/{pfx}{x}')
+            mine = [f for f in srcs if f.startswith(f'src/{pfx}_a64/')]
+            for f in mine:
+                o = f.replace('/', '_') + '.o'
+                try: os.link('obj/' + o, f'{t}/{o}')
+                except OSError: shutil.copy('obj/' + o, f'{t}/{o}')
+            open(t + '/msg', 'w').write(msg); open(t + '/srcs', 'w').write('\n'.join(mine))   # srcs last: it marks the entry whole
+            os.rename(t, e)
+        except OSError as x: shutil.rmtree(t, ignore_errors=True); print(f'a64 cache: {pfx} not kept ({x})')
+    # the size cap: oldest first, never one this conversion uses
+    used = {os.path.basename(e) for e, _ in a64_cached.values()} | {k for k, _ in a64_fresh.values()}
+    ents = []
+    for d in os.listdir(A64C):
+        p = f'{A64C}/{d}'
+        if os.path.isdir(p): ents.append((os.path.getmtime(p), sum(os.lstat(f'{p}/{f}').st_size for f in os.listdir(p)), d))
+    tot, cap = sum(n for _, n, _ in ents), float(os.environ.get('DAISY_A64_CACHE_GB') or 16) * (1 << 30)
+    for _, n, d in sorted(ents):
+        if tot <= cap: break
+        if d not in used: shutil.rmtree(f'{A64C}/{d}', ignore_errors=True); tot -= n
 _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
 def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""
+    k = a64_key(path, pfx, b)
+    if a64_reuse(k, pfx): return
     sys.path.insert(0, H); from pe2mac import lift_a64
     pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b)
     bad = sum(len(v) for v in lf.unimpl.values())
-    print(f'{os.path.basename(path)}: base {pe.base:#x}, lifted {lf.stats["instructions"]} instructions in {lf.stats["blocks"]} blocks' + (f', {bad} not lifted: ' + ', '.join(f'{k} x{len(v)}' for k, v in sorted(lf.unimpl.items(), key=lambda kv: -len(kv[1]))[:8]) if bad else ''))
+    msg = f'{os.path.basename(path)}: base {pe.base:#x}, lifted {lf.stats["instructions"]} instructions in {lf.stats["blocks"]} blocks' + (f', {bad} not lifted: ' + ', '.join(f'{k} x{len(v)}' for k, v in sorted(lf.unimpl.items(), key=lambda kv: -len(kv[1]))[:8]) if bad else '')
+    print(msg)
+    if k: a64_fresh[pfx] = (k, msg)
     open(f'{B}/src/{pfx}.img', 'wb').write(bytes(pe.img[:pe.size]))
     nm = os.path.basename(path).lower().encode('utf-8', 'surrogateescape') + b'\0'
     with open(f'{B}/src/{pfx}.s', 'w') as f:
@@ -210,16 +269,26 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         os.makedirs('src/mark', exist_ok=True)
         open('src/mark/a.c', 'w').write('__attribute__((used, aligned(16))) void a64lift_begin(void) { __asm__ volatile("nop"); }\n')
         open('src/mark/z.c', 'w').write('__attribute__((used, aligned(16))) void a64lift_end(void) { __asm__ volatile("nop"); }\n')
-        srcs += ['src/mark/a.c'] + sorted(f'src/{d}/{x}' for d in os.listdir('src') if d.endswith('_a64') for x in os.listdir(f'src/{d}') if x.endswith('.c')) + ['src/mark/z.c']
+        # a module kept from an earlier conversion has no sources here, only its objects: they take their place in the run
+        kept = {f: e for e, fs in a64_cached.values() for f in fs}
+        srcs += ['src/mark/a.c'] + sorted([f'src/{d}/{x}' for d in os.listdir('src') if d.endswith('_a64') for x in os.listdir(f'src/{d}') if x.endswith('.c')] + list(kept)) + ['src/mark/z.c']
+    else: kept = {}
     def one(f):
+        o = 'obj/' + f.replace('/', '_') + '.o'
+        if f in kept:
+            try: os.link(f'{kept[f]}/{os.path.basename(o)}', o)
+            except OSError: shutil.copy(f'{kept[f]}/{os.path.basename(o)}', o)
+            return subprocess.CompletedProcess([], 0, '', '')
         x = ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'] if '_a64/' in f else []
-        return subprocess.run(cc + x + [f, '-o', 'obj/' + f.replace('/', '_') + '.o'], capture_output=True, text=True)
-    stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
+        return subprocess.run(cc + x + [f, '-o', o], capture_output=True, text=True)
+    _sz = lambda f: os.path.getsize(f'{kept[f]}/' + f.replace('/', '_') + '.o') // 50 if f in kept else os.path.getsize(f)   # a kept object counts as little work
+    stot = sum(_sz(f) for f in srcs); sdone = 0; bad = []
     with cf.ThreadPoolExecutor(JOBS) as ex:
         for f, r in zip(srcs, ex.map(one, srcs)):
-            sdone += os.path.getsize(f); progress('compile', sdone, stot)
+            sdone += _sz(f); progress('compile', sdone, stot)
             if r.returncode: bad += [l for l in (r.stdout + r.stderr).splitlines() if 'error' in l][:5] or [f'{f}: compile failed']
     if bad: print('\n'.join(bad[:20])); sys.exit('compile failed')
+    if A64C and a64_fresh: a64_keep(srcs)
     objs = ['obj/' + f.replace('/', '_') + '.o' for f in srcs]
     lk = ['-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w', '-Wl,-no_compact_unwind', '-Wl,-pagezero_size,0x10000', '-Wl,-image_base,0x100000000'] if ARCH == 'x86_64' else ['-Wl,-w']
     r = subprocess.run(['clang', '-arch', ARCH, '-g', f'-Wl,-oso_prefix,{L}/'] + lk + [
