@@ -3,7 +3,7 @@
 Modules are prepared here; the Mac code is compiled on this Mac (DAISY_HOST=local, the default) or on the test Mac named in DAISY_HOST.
 DAISY_DATA: the folder of the developer's own build data (system DLLs, shader tools); the app passes each path itself."""
 import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the folder the tools ran from
-import sys, os, subprocess, shutil, hashlib
+import sys, os, subprocess, shutil, hashlib, struct
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H + '/pe2mac'); import pe64
 folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
 # --arch x86_64 (the default): the program's code is kept byte for byte and runs in place (Rosetta on Apple silicon).
@@ -119,8 +119,11 @@ late = []
 for i, f in enumerate(order):
   try:
     pfx = 'm%d' % i; b = None; pe64.inspect(files[f]); p = pe64.PE64(files[f])
-    # on arm64 a program below 4 GB moves up like a library: Apple silicon reserves that range in every process
-    if f != exe.lower() or (ARCH == 'arm64' and p.base < 0x100000000): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
+    # on arm64 a program below 4 GB moves up like a library: Apple silicon reserves that range in every process. One
+    # above it that can move (its relocations were not taken out) moves up too: the binary's own code is linked from
+    # 0x100000000, and a large program's lifted code reaches past the usual 0x140000000 (a Unity IL2CPP game's came to
+    # 1.1 GB), where the image then could not be mapped at start-up ("its address is taken")
+    if f != exe.lower() or (ARCH == 'arm64' and (p.base < 0x100000000 or not struct.unpack_from('<H', p.b, struct.unpack_from('<I', p.b, 0x3c)[0] + 22)[0] & 1)): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
     if ARCH == 'arm64': a64_module(files[f], pfx, b); regs.append(pfx); _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot); continue
     lt = len(order) > 200 and f not in _req   # 255 sections at most: past 200 libraries the optional ones become data
     pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True, one_segment=len(order) > 48, late=lt); regs.append(pfx)
